@@ -3,6 +3,7 @@ from typing import Any, TypedDict
 
 class SupplyChainState(TypedDict, total=False):
     command: str
+    external_context: dict[str, Any]
     sku: str
     on_hand: int
     weekly_demand: int

@@ -62,6 +62,134 @@ The API is available at [http://localhost:8000](http://localhost:8000), with Ope
 
 The supervisor uses the configured OpenAI reasoning model when `OPENAI_API_KEY` is set (`ORCHESTRATOR_MODEL=o3`, `ORCHESTRATOR_REASONING_EFFORT=high` by default). Without a key, it uses a deterministic plan and records that choice. It never logs or returns hidden chain-of-thought; only a short plan summary is recorded. Failed agent nodes are retried up to two times before being routed to human review.
 
+## External context (advisory)
+
+The API can run a local, read-only MCP server over stdio for OpenWeatherMap,
+the Apify Google Trends actor and existing project44 shipments. The application
+calls fixed tools; the LLM cannot choose tools, change forecasts, adjust
+quantities or authorize ERP writes. Results and provider failures appear on
+the dashboard and are included in workflow state. Missing sources and expired
+observations are flagged. The workflow still uses demo inventory and is not
+suitable for operational ordering.
+
+Collection is off by default. To enable it, set `EXTERNAL_CONTEXT_ENABLED=true`
+and provide `EXTERNAL_CONTEXT_SCOPE` as a JSON object in the API environment.
+For example, replace **all** placeholders with approved mappings before
+enabling; the trends entry starts a paid actor run:
+
+```json
+{
+  "weather": [{"latitude": 52.52, "longitude": 13.405, "location_id": "REPLACE-LOCATION"}],
+  "trends": {
+    "geography": "DE",
+    "mappings": [{"keyword": "REPLACE-KEYWORD", "sku": "REPLACE-SKU", "location_id": "REPLACE-LOCATION"}]
+  },
+  "shipments": ["REPLACE-PROJECT44-SHIPMENT-UUID"]
+}
+```
+
+Omit any unconfigured section; it will be reported as unavailable. Provide
+`OPENWEATHER_API_KEY`, `APIFY_API_TOKEN`, `PROJECT44_API_BASE`,
+`PROJECT44_CLIENT_ID` and `PROJECT44_CLIENT_SECRET` only for enabled
+providers, using Key Vault or another secret store. The project44 base must be
+the account's `https://<region>.api.project44.com` endpoint. Only existing
+project44 master shipment IDs are read; this integration does not register
+shipments. The API database identity must be able to create the external
+context tables.
+
+The scheduler makes at most one collection attempt per UTC day in a shared
+database, including one Apify actor run capped at **USD 2 per run**. This is
+not a monthly budget; a daily run could cost up to USD 62 in a 31-day month.
+An interrupted or uncertain attempt is not automatically retried that day.
+An empty or invalid scope disables collection. Provider credentials and scope
+must be configured before enabling; no actor runs are started by default.
+Google Trends values are relative search interest, not units of demand.
+The actor's sampling, rescaling, truncation and availability must be evaluated
+before operational use.
+
+There is **no authoritative shipment-to-PO-line mapping configured**:
+shipment events remain unmatched, and neither a PO nor item quantities are
+asserted to be affected. A Business Central PO record alone does not establish
+which shipment contains its lines.
+
+The shipment mapping foundation defines an **unverified allocation candidate**
+with BC tenant, environment, company, PO and line identifiers; shipment and
+optional container identifiers; item, quantity and unit; and time-bounded
+evidence. The contract does not verify evidence or connect an allocation source.
+The database has a candidate table and an internal staging helper, but no
+ingestion endpoint or source adapter. Candidates are constrained to
+`unverified`, are not deduplicated or reconciled, and cannot establish PO
+impact. Quantity storage accepts at most 38 digits and 12 decimal places.
+The MCP
+client and snapshot reader remove any provider-supplied PO-impact claims and
+keep shipment events unmatched. Invalid shipment observations are unavailable,
+not inferred matches. A future source integration must establish allocation
+authority, freshness, quantity and unit compatibility before changing this.
+
+The `business-central-extension/app.json` manifest is a **starting point
+only** for a future read-only BC extension targeting BC 29 and AL runtime 18.
+It contains no AL objects, source adapter or shipment synchronization. Replace
+the placeholder publisher before publication, and verify that the target
+sandbox supports the specified versions and that IDs 50000–50099 do not
+conflict with installed extensions. The generated app ID is part of the
+extension's identity; do not change it after deployment without planning a
+data migration. No extension has been built or deployed.
+
+### Read-only sandbox purchase orders
+
+The dashboard's **Load open PO lines** button calls
+`POST /api/sandbox/purchase-order-snapshots`, which reads item lines from
+Business Central API v2.0 and saves a complete successful read. The existing
+`GET /api/sandbox/open-purchase-orders` performs a read without saving it;
+`GET /api/sandbox/purchase-order-snapshots/latest` retrieves the latest saved
+snapshot for the configured tenant, environment and company. All three require
+the `PurchaseOrder.Approver` role when authentication
+is enabled. This reader is disabled by default and does not use or change the
+draft dispatch write flags.
+
+To enable it, provision a **separate** Entra application with only the required
+Business Central read permissions and register it in the target company.
+Supply `BC_READ_CLIENT_ID` and `BC_READ_CLIENT_SECRET` through secure
+configuration, and set `BC_READ_ENABLED=true`. The reader uses `BC_TENANT_ID`,
+`BC_COMPANY_ID` and `BC_ENVIRONMENT` for the target; it refuses to reuse
+`BC_CLIENT_ID` when that purchasing identity is configured. The credentials
+for the existing separate sandbox verifier must also be configured.
+
+Every live BC read verifies the repository's pinned target is an active sandbox via
+the Business Central Admin Center before accessing PO data. This requires the
+powerful verifier permissions described below; the read-only application's
+permissions do not grant them. An environment name alone does not prove a
+sandbox. This implementation cannot read another target without changing the
+approved sandbox verification policy.
+
+The result contains item lines from API orders with status `Open` and
+`fullyReceived=false`, including fully received lines on partially received
+orders. It shows ordered and received quantities separately without deriving
+outstanding quantities. Location and variant IDs may be unset. The reader
+follows BC pagination, rejects unsafe or repeated links, and fails rather than
+returning a partial result if a page or validation fails. Reads span multiple
+requests and are not an atomic snapshot. Results are not matched to shipments,
+weather or trends and do not alter agent decisions. No live BC read is made
+until an authorized user requests it.
+Saved snapshots include their retrieval time and BC header and line ETags when
+provided; missing ETags remain null. Each successful synchronization creates a
+new database snapshot, including empty results. Failed reads do not replace or
+return an earlier snapshot as a successful read. Snapshots are retained until
+removed under the deployment's data-retention policy; no automatic cleanup is
+implemented. The standard API does not expose a verified outstanding-quantity
+field, and no outstanding amount is calculated.
+
+To summarize an unstructured report, an approver must first sanitize it and
+explicitly authorize sending it to the configured OpenAI provider. Set
+`EXTERNAL_CONTEXT_LLM_ENABLED=true` and `OPENAI_API_KEY`, then submit
+`POST /api/external-context/reports` with `source`, timezone-aware
+`observed_at` and `expires_at`, `text`, and
+`approved_and_sanitized: true`. Optional `EXTERNAL_CONTEXT_LLM_MODEL` defaults
+to `gpt-4.1-mini`. The API does not sanitize text or independently verify
+approval: the approver is responsible for both. It stores the model result,
+including evidence excerpts, but not the full report. Summaries and extracted
+facts are unverified and advisory even when the quoted evidence is present.
+
 ## Business Central (ERP)
 
 `agents/tools/business_central.py` is the ERP adapter used by the guarded API dispatcher. It creates **Draft** purchase orders through the Business Central API v2.0 (`purchaseOrders` and `purchaseOrderLines`) using Entra client-credentials; it never releases or posts a PO. The procurement node prepares proposals and email text only. It cannot dispatch an ERP order, send email, or check acknowledgements, even if the workflow state says `po_approved`.
