@@ -2,10 +2,28 @@ import { useEffect, useState } from "react";
 import type { AccountInfo } from "@azure/msal-browser";
 import { apiRequest } from "../api";
 import { AgentStatus } from "../components/AgentStatus";
+import { SandboxPurchaseOrders } from "../components/SandboxPurchaseOrders";
 import { useApprovals } from "../hooks/useApprovals";
 
 interface DashboardProps {
   account: AccountInfo | null;
+}
+
+interface ExternalContext {
+  status: string;
+  reason?: string;
+  collection_day?: string;
+  mapping_warning?: string;
+  sources: {
+    source: string; status: string; reason?: string;
+    observations: {
+      kind: string; status: string; location_id?: string; forecast_for?: string;
+      temperature_c?: number; conditions?: string[]; keyword?: string; value?: number | null;
+      observed_at?: string; shipment_id?: string; event_type?: string; mapping_reason?: string;
+      delay_hours?: number | null; delay_status?: string;
+    }[];
+  }[];
+  reports?: { id: string; source: string; status: string; summary: string; candidates: { fact: string; evidence_quote: string }[] }[];
 }
 
 export function Dashboard({ account }: DashboardProps) {
@@ -14,9 +32,21 @@ export function Dashboard({ account }: DashboardProps) {
   const [notice, setNotice] = useState("");
   const [sandboxEnabled, setSandboxEnabled] = useState(false);
   const [sandboxBusy, setSandboxBusy] = useState(false);
+  const [context, setContext] = useState<ExternalContext | null>(null);
+  const [contextError, setContextError] = useState("");
   const [command, setCommand] = useState(
     "Prioritize replenishment for the demo inventory before winter disruptions.",
   );
+
+  useEffect(() => {
+    let active = true;
+    void apiRequest<ExternalContext>("/api/external-context", account)
+      .then((result) => { if (active) setContext(result); })
+      .catch((reason: unknown) => {
+        if (active) setContextError(reason instanceof Error ? reason.message : "Could not load external context.");
+      });
+    return () => { active = false; };
+  }, [account]);
 
   useEffect(() => {
     void fetch(`${import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000"}/api/health`)
@@ -73,6 +103,50 @@ export function Dashboard({ account }: DashboardProps) {
         </div>
       </div>
       <AgentStatus apiOnline={apiOnline} account={account} />
+      <SandboxPurchaseOrders account={account} />
+      <section className="card">
+        <p className="eyebrow">EXTERNAL CONTEXT · ADVISORY ONLY</p>
+        <h2>Weather, trends and shipments</h2>
+        {contextError && <p className="error" role="status">{contextError}</p>}
+        {!context && !contextError && <p className="muted">Loading external context…</p>}
+        {context && (
+          <>
+            <p>Status: {context.status}{context.collection_day ? ` · collected ${context.collection_day} UTC` : ""}</p>
+            {context.reason && <p className="muted">{context.reason}</p>}
+            <p className="muted">{context.mapping_warning ?? "No shipment-to-PO impact is established."}</p>
+            <ul>
+              {context.sources.map((source, index) => (
+                <li key={`${source.source}-${index}`}>
+                  {source.source}: {source.status} · {source.observations.length} observations
+                  {source.reason ? ` · ${source.reason}` : ""}
+                  <ul>
+                    {(source.source === "openweathermap" ? source.observations.slice(0, 3) : source.observations.slice(-3)).map((observation, itemIndex) => (
+                      <li key={itemIndex}>
+                        {observation.kind === "weather_forecast" &&
+                          `${observation.location_id}: ${observation.conditions?.join(", ")}; ${observation.temperature_c} °C at ${observation.forecast_for}`}
+                        {observation.kind === "search_interest" &&
+                          `${observation.keyword}: ${observation.value ?? "no data"}/100 on ${observation.observed_at}`}
+                        {observation.kind === "shipment_event" &&
+                          `${observation.shipment_id}: ${observation.event_type ?? "unknown event"}; event delay ${observation.delay_hours ?? "unknown"} hours (${observation.delay_status}); ${observation.mapping_reason}`}
+                        {` · ${observation.status}`}
+                      </li>
+                    ))}
+                  </ul>
+                </li>
+              ))}
+            </ul>
+            {context.reports?.map((report) => (
+              <article key={report.id}>
+                <strong>{report.source} · {report.status}</strong>
+                <p>{report.summary}</p>
+                <ul>{report.candidates.map((candidate, index) => (
+                  <li key={index}>{candidate.fact} (unverified; evidence: “{candidate.evidence_quote}”)</li>
+                ))}</ul>
+              </article>
+            ))}
+          </>
+        )}
+      </section>
       <section className="card command-card">
         <label htmlFor="agent-command">
           <span className="eyebrow">SUPERVISOR OBJECTIVE</span>

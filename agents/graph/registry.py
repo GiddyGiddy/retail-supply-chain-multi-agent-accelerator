@@ -13,6 +13,14 @@ class AgentProfile(TypedDict):
 
 AGENT_CATALOG: list[AgentProfile] = [
     {
+        "id": "external_context",
+        "name": "External Context & Risk",
+        "uses_llm": True,
+        "llm_mode": "optional",
+        "technology": "Read-only MCP provider tools and optional approved-report summarization",
+        "responsibility": "Provides advisory observations and unverified report findings; never changes orders.",
+    },
+    {
         "id": "orchestrator",
         "name": "Orchestrator",
         "uses_llm": True,
@@ -56,7 +64,10 @@ def agent_catalog() -> list[dict]:
                 "deterministic"
                 if profile["llm_mode"] == "never"
                 else "llm"
-                if llm_configured
+                if llm_configured and (
+                    profile["id"] != "external_context"
+                    or os.getenv("EXTERNAL_CONTEXT_LLM_ENABLED", "").lower() == "true"
+                )
                 else "deterministic_fallback"
             ),
         }

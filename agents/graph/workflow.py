@@ -38,10 +38,15 @@ builder.add_edge("human_approval_hold", END)
 supply_chain_graph = builder.compile()
 
 
-def run_supply_chain_workflow(command: str | None = None) -> SupplyChainState:
+def run_supply_chain_workflow(
+    command: str | None = None, *, external_context: dict | None = None
+) -> SupplyChainState:
     return supply_chain_graph.invoke(
         {
             "command": command or "Create a replenishment recommendation for the supplied inventory.",
+            "external_context": external_context or {
+                "status": "unavailable", "reason": "External context was not provided", "sources": []
+            },
             "sku": "DEMO-COFFEE-001",
             "on_hand": 24,
             "weekly_demand": 42,

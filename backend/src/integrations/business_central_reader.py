@@ -1,0 +1,246 @@
+"""Read-only Business Central purchase order access."""
+
+import json
+import os
+import re
+from dataclasses import dataclass
+from datetime import date, datetime, timezone
+from decimal import Decimal
+from typing import Any
+from urllib.parse import urljoin, urlsplit
+from uuid import UUID
+
+import httpx
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
+
+from agents.tools.business_central import API_HOST, SCOPE, TOKEN_URL
+
+MAX_PAGES = 100
+MAX_ORDERS = 1000
+
+
+class BusinessCentralReadError(RuntimeError):
+    """The read-only integration could not safely return a complete result."""
+
+
+class BusinessCentralReadConfigError(BusinessCentralReadError):
+    """The read-only integration is disabled or misconfigured."""
+
+
+@dataclass(frozen=True)
+class BusinessCentralReadConfig:
+    tenant_id: str
+    environment: str
+    company_id: str
+    client_id: str
+    client_secret: str
+    enabled: bool = False
+
+    @classmethod
+    def from_env(cls) -> "BusinessCentralReadConfig":
+        return cls(
+            tenant_id=os.getenv("BC_TENANT_ID", ""),
+            environment=os.getenv("BC_ENVIRONMENT", ""),
+            company_id=os.getenv("BC_COMPANY_ID", ""),
+            client_id=os.getenv("BC_READ_CLIENT_ID", ""),
+            client_secret=os.getenv("BC_READ_CLIENT_SECRET", ""),
+            enabled=os.getenv("BC_READ_ENABLED", "").strip().lower() == "true",
+        )
+
+    def validate(self) -> None:
+        if not self.enabled:
+            raise BusinessCentralReadConfigError("Business Central read-only access is disabled")
+        if not all((self.tenant_id, self.environment, self.company_id, self.client_id, self.client_secret)):
+            raise BusinessCentralReadConfigError("Business Central read-only access is not fully configured")
+        try:
+            UUID(self.tenant_id)
+            UUID(self.company_id)
+            client_id = UUID(self.client_id)
+            write_client_id = os.getenv("BC_CLIENT_ID", "")
+            if write_client_id and UUID(write_client_id) == client_id:
+                raise BusinessCentralReadConfigError("The read-only identity must differ from the purchasing identity")
+        except ValueError as error:
+            raise BusinessCentralReadConfigError("Business Central read-only identifiers are invalid") from error
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", self.environment):
+            raise BusinessCentralReadConfigError("Business Central environment name is invalid")
+    @property
+    def company_url(self) -> str:
+        return f"{API_HOST}/v2.0/{self.tenant_id}/{self.environment}/api/v2.0/companies({self.company_id})"
+
+
+class _Order(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+    id: UUID
+    number: str = Field(min_length=1)
+    status: str
+    fully_received: StrictBool = Field(alias="fullyReceived")
+    last_modified: datetime | None = Field(default=None, alias="lastModifiedDateTime")
+    etag: str | None = Field(default=None, alias="@odata.etag")
+
+
+class _Line(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, allow_inf_nan=False)
+    id: UUID
+    document_id: UUID = Field(alias="documentId")
+    line_type: str = Field(alias="lineType")
+    item_number: str = Field(min_length=1, alias="lineObjectNumber")
+    item_id: UUID | None = Field(default=None, alias="itemId")
+    item_variant_id: UUID | None = Field(default=None, alias="itemVariantId")
+    location_id: UUID | None = Field(default=None, alias="locationId")
+    unit_of_measure: str | None = Field(default=None, alias="unitOfMeasureCode")
+    quantity: Decimal
+    received_quantity: Decimal = Field(alias="receivedQuantity")
+    expected_receipt_date: date | None = Field(default=None, alias="expectedReceiptDate")
+    etag: str | None = Field(default=None, alias="@odata.etag")
+
+
+class PurchaseOrderLineView(BaseModel):
+    id: UUID
+    item_number: str
+    item_id: UUID | None
+    item_variant_id: UUID | None
+    location_id: UUID | None
+    unit_of_measure: str | None
+    quantity: Decimal
+    received_quantity: Decimal
+    expected_receipt_date: date | None
+    etag: str | None
+
+
+class PurchaseOrderView(BaseModel):
+    id: UUID
+    number: str
+    status: str
+    last_modified: datetime | None
+    etag: str | None = None
+    lines: list[PurchaseOrderLineView]
+
+
+class OpenPurchaseOrders(BaseModel):
+    company_id: UUID
+    fetched_at: datetime
+    orders: list[PurchaseOrderView]
+
+
+class BusinessCentralReadClient:
+    def __init__(
+        self, config: BusinessCentralReadConfig, *, transport: httpx.BaseTransport | None = None
+    ) -> None:
+        config.validate()
+        self.config = config
+        self._http = httpx.Client(transport=transport, timeout=20.0, follow_redirects=False)
+
+    def __enter__(self) -> "BusinessCentralReadClient":
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        self._http.close()
+
+    def _access_token(self) -> str:
+        try:
+            response = self._http.post(
+                TOKEN_URL.format(tenant=self.config.tenant_id),
+                data={
+                    "grant_type": "client_credentials",
+                    "client_id": self.config.client_id,
+                    "client_secret": self.config.client_secret,
+                    "scope": SCOPE,
+                },
+            )
+            response.raise_for_status()
+            body = response.json()
+        except (httpx.HTTPError, ValueError) as error:
+            raise BusinessCentralReadError("Business Central read-only authentication failed") from error
+        token = body.get("access_token") if isinstance(body, dict) else None
+        if not isinstance(token, str) or not token:
+            raise BusinessCentralReadError("Business Central read-only authentication returned an invalid token")
+        return token
+
+    def _pages(self, path: str, token: str, *, fields: str) -> list[dict[str, Any]]:
+        initial_url = f"{self.config.company_url}/{path}"
+        expected = urlsplit(initial_url)
+        url = str(httpx.URL(initial_url).copy_add_param("$select", fields))
+        visited: set[str] = set()
+        rows: list[dict[str, Any]] = []
+        for _ in range(MAX_PAGES):
+            if url in visited:
+                raise BusinessCentralReadError("Business Central returned a repeated pagination link")
+            visited.add(url)
+            try:
+                response = self._http.get(url, headers={"Authorization": f"Bearer {token}"})
+                response.raise_for_status()
+                body = json.loads(response.content, parse_float=Decimal)
+            except (httpx.HTTPError, ValueError) as error:
+                raise BusinessCentralReadError("Business Central read request failed") from error
+            if not isinstance(body, dict) or not isinstance(body.get("value"), list):
+                raise BusinessCentralReadError("Business Central returned an invalid collection")
+            if any(not isinstance(row, dict) for row in body["value"]):
+                raise BusinessCentralReadError("Business Central returned an invalid collection row")
+            rows.extend(body["value"])
+            if "@odata.nextLink" not in body:
+                return rows
+            link = body["@odata.nextLink"]
+            if not isinstance(link, str) or not link or len(link) > 8192:
+                raise BusinessCentralReadError("Business Central returned an invalid pagination link")
+            try:
+                url = urljoin(url, link)
+                parsed = urlsplit(url)
+            except ValueError as error:
+                raise BusinessCentralReadError("Business Central returned an invalid pagination link") from error
+            if (parsed.scheme, parsed.netloc, parsed.path) != (expected.scheme, expected.netloc, expected.path) or parsed.fragment:
+                raise BusinessCentralReadError("Business Central returned an unsafe pagination link")
+        raise BusinessCentralReadError("Business Central pagination limit reached; results are incomplete")
+
+    def list_open_item_orders(self) -> OpenPurchaseOrders:
+        token = self._access_token()
+        orders: list[PurchaseOrderView] = []
+        seen_orders: set[UUID] = set()
+        try:
+            headers = self._pages(
+                "purchaseOrders", token, fields="id,number,status,fullyReceived,lastModifiedDateTime",
+            )
+            if len(headers) > MAX_ORDERS:
+                raise BusinessCentralReadError("Business Central order limit reached; results are incomplete")
+            for raw in headers:
+                order = _Order.model_validate(raw)
+                if order.id in seen_orders:
+                    raise BusinessCentralReadError("Business Central returned a duplicate purchase order")
+                seen_orders.add(order.id)
+                if order.status != "Open" or order.fully_received:
+                    continue
+                lines = []
+                seen_lines: set[UUID] = set()
+                for raw_line in self._pages(
+                    f"purchaseOrders({order.id})/purchaseOrderLines", token,
+                    fields=(
+                        "id,documentId,lineType,lineObjectNumber,itemId,itemVariantId,locationId,"
+                        "unitOfMeasureCode,quantity,receivedQuantity,expectedReceiptDate"
+                    ),
+                ):
+                    if raw_line.get("lineType") != "Item":
+                        if not isinstance(raw_line.get("lineType"), str):
+                            raise BusinessCentralReadError("Business Central returned a line without a type")
+                        continue
+                    line = _Line.model_validate(raw_line)
+                    if line.document_id != order.id or line.id in seen_lines:
+                        raise BusinessCentralReadError("Business Central returned an ambiguous purchase order line")
+                    seen_lines.add(line.id)
+                    lines.append(PurchaseOrderLineView(
+                        id=line.id, item_number=line.item_number, item_id=line.item_id,
+                        item_variant_id=line.item_variant_id, location_id=line.location_id,
+                        unit_of_measure=line.unit_of_measure, quantity=line.quantity,
+                        received_quantity=line.received_quantity,
+                        expected_receipt_date=line.expected_receipt_date, etag=line.etag,
+                    ))
+                if lines:
+                    orders.append(PurchaseOrderView(
+                        id=order.id, number=order.number, status=order.status,
+                        last_modified=order.last_modified, etag=order.etag, lines=lines,
+                    ))
+        except ValidationError as error:
+            raise BusinessCentralReadError("Business Central returned invalid purchase order data") from error
+        return OpenPurchaseOrders(
+            company_id=UUID(self.config.company_id),
+            fetched_at=datetime.now(timezone.utc),
+            orders=orders,
+        )

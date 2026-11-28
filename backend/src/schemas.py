@@ -8,6 +8,14 @@ class AgentRunRequest(BaseModel):
     command: str = Field(default="", max_length=2000)
 
 
+class ApprovedExternalReport(BaseModel):
+    source: str = Field(min_length=1, max_length=200)
+    observed_at: datetime
+    expires_at: datetime
+    text: str = Field(min_length=1, max_length=10000)
+    approved_and_sanitized: Literal[True]
+
+
 class ApprovalDecision(BaseModel):
     decision: Literal["approved", "rejected"]
 
