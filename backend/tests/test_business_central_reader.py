@@ -50,7 +50,7 @@ def _order(order_id=PO, status="Open", fully_received=False):
 
 def _line(line_id=LINE1, **overrides):
     return {
-        "id": line_id, "documentId": PO, "lineType": "Item", "lineObjectNumber": "SKU-1",
+        "id": line_id, "documentId": PO, "sequence": 10000, "lineType": "Item", "lineObjectNumber": "SKU-1",
         "quantity": "10.5", "receivedQuantity": "4.25", "unitOfMeasureCode": "PCS",
         "locationId": LOCATION, "expectedReceiptDate": "2026-02-01", "@odata.etag": 'W/"1"',
         **overrides,
@@ -92,6 +92,7 @@ def test_paginated_orders_and_lines_preserve_partial_receipts_without_writes(mon
     assert result.orders[0].etag == 'W/"header-1"'
     assert [line.item_number for line in result.orders[0].lines] == ["SKU-1", "SKU-2"]
     first = result.orders[0].lines[0]
+    assert first.sequence == 10000
     assert first.quantity == Decimal("10.5") and first.received_quantity == Decimal("4.25")
     assert str(first.location_id) == LOCATION and first.expected_receipt_date == date(2026, 2, 1)
     assert first.etag == 'W/"1"'
@@ -119,6 +120,23 @@ def test_unsafe_or_repeated_pagination_fails_without_sending_credentials_elsewhe
         with pytest.raises(BusinessCentralReadError, match="pagination"):
             client.list_open_item_orders()
     assert all(call.url.host in {"api.businesscentral.dynamics.com", "login.microsoftonline.com"} for call in calls)
+
+
+def test_line_without_number_cannot_be_joined_and_fails_the_read(monkeypatch):
+    monkeypatch.delenv("BC_CLIENT_ID", raising=False)
+    line = _line()
+    del line["sequence"]
+
+    def handle(request):
+        if "oauth2" in request.url.path:
+            return httpx.Response(200, json={"access_token": "reader-token"})
+        if request.url.path.endswith("/purchaseOrders"):
+            return httpx.Response(200, json={"value": [_order()]})
+        return httpx.Response(200, json={"value": [line]})
+
+    with BusinessCentralReadClient(_config(), transport=httpx.MockTransport(handle)) as client:
+        with pytest.raises(BusinessCentralReadError, match="invalid"):
+            client.list_open_item_orders()
 
 
 def test_mismatched_line_does_not_return_partial_results(monkeypatch):

@@ -65,7 +65,8 @@ The supervisor uses the configured OpenAI reasoning model when `OPENAI_API_KEY` 
 ## External context (advisory)
 
 The API can run a local, read-only MCP server over stdio for OpenWeatherMap,
-the Apify Google Trends actor and existing project44 shipments. The application
+the Apify Google Trends actor and one **shipment tracking provider per
+shipment**: Terminal49, AfterShip or DHL. The application
 calls fixed tools; the LLM cannot choose tools, change forecasts, adjust
 quantities or authorize ERP writes. Results and provider failures appear on
 the dashboard and are included in workflow state. Missing sources and expired
@@ -84,24 +85,60 @@ enabling; the trends entry starts a paid actor run:
     "geography": "DE",
     "mappings": [{"keyword": "REPLACE-KEYWORD", "sku": "REPLACE-SKU", "location_id": "REPLACE-LOCATION"}]
   },
-  "shipments": ["REPLACE-PROJECT44-SHIPMENT-UUID"]
+  "shipments": [
+    {"provider": "terminal49", "reference": "REPLACE-TERMINAL49-SHIPMENT-UUID"},
+    {"provider": "aftership", "reference": "REPLACE-AFTERSHIP-TRACKING-ID"},
+    {"provider": "dhl", "reference": "REPLACE-DHL-TRACKING-NUMBER"}
+  ]
 }
 ```
 
 Omit any unconfigured section; it will be reported as unavailable. Provide
-`OPENWEATHER_API_KEY`, `APIFY_API_TOKEN`, `PROJECT44_API_BASE`,
-`PROJECT44_CLIENT_ID` and `PROJECT44_CLIENT_SECRET` only for enabled
-providers, using Key Vault or another secret store. The project44 base must be
-the account's `https://<region>.api.project44.com` endpoint. Only existing
-project44 master shipment IDs are read; this integration does not register
-shipments. The API database identity must be able to create the external
-context tables.
+`OPENWEATHER_API_KEY`, `APIFY_API_TOKEN`, `TERMINAL49_API_KEY`,
+`AFTERSHIP_API_KEY` and `DHL_API_KEY` only for the providers you enable,
+using Key Vault or another secret store. Shipment adapters are read-only and
+use fixed provider endpoints. A `reference` is the provider's own stable
+identifier, never a free-form number that could match another shipment:
 
-The scheduler makes at most one collection attempt per UTC day in a shared
-database, including one Apify actor run capped at **USD 2 per run**. This is
-not a monthly budget; a daily run could cost up to USD 62 in a 31-day month.
-An interrupted or uncertain attempt is not automatically retried that day.
-An empty or invalid scope disables collection. Provider credentials and scope
+| Provider | Reference | Read |
+|---|---|---|
+| `terminal49` | Terminal49 shipment ID (UUID) | `GET /v2/shipments/{id}`; requires a paid plan for read access |
+| `aftership` | AfterShip tracking ID (32 hex) | `GET /tracking/2026-07/trackings/{id}` |
+| `dhl` | DHL tracking number | `GET /track/shipments?trackingNumber=`; accepted only if exactly one shipment is returned and its ID equals the number (DHL can also match piece IDs and references) |
+
+Each response must identify the shipment that was requested, or the source is
+reported as unavailable. Timestamps without a UTC offset (for example a
+date-only AfterShip estimate) are not guessed: the estimate is omitted and no
+delay is derived. Terminal49 or AfterShip trackings must already exist; this
+integration does not create or modify them. Provider calls verify TLS
+certificates and never disable verification. If a trusted proxy or security
+product re-signs HTTPS traffic (symptom: `CERTIFICATE_VERIFY_FAILED ... unable
+to get local issuer certificate`), set `EXTERNAL_CONTEXT_SYSTEM_CA_STORE=true`
+to use the operating system's certificate store (requires the `truststore`
+package), or point `SSL_CERT_FILE` at a CA bundle. `HTTPS_PROXY` is also passed
+to the MCP server. Adding a provider means adding
+one adapter in `agents/external_context/adapters.py` and a provider entry in
+`shipment_providers.py`. The Terminal49 and AfterShip shapes follow their
+documentation; the **DHL response shape is unverified** and must be checked
+with `live_check` before use. The API database identity must be able to create
+the external context tables.
+
+Collection runs on two schedules, each reserved in a shared database before
+providers are called:
+
+- **Weather and shipment tracking** every 3 hours (set
+  `EXTERNAL_CONTEXT_LIVE_INTERVAL_HOURS`, 1–24, default 3), because their
+  observations expire after 6 hours. With the default and the maximum of 20
+  locations and 20 shipments, that is up to 160 weather calls and 160 calls per
+  shipment provider per day; check these against your plan limits.
+- **Google Trends** once per UTC day, including one Apify actor run capped at
+  **USD 2 per run**. This is not a monthly budget; a daily run could cost up
+  to USD 62 in a 31-day month.
+
+An interrupted or failed attempt is not automatically retried within its slot
+or day, and the dashboard reports that collection as unavailable. The latest
+completed run of each schedule is merged on the dashboard. An empty or invalid
+scope disables collection. Provider credentials and scope
 must be configured before enabling; no actor runs are started by default.
 Google Trends values are relative search interest, not units of demand.
 The actor's sampling, rescaling, truncation and availability must be evaluated
@@ -126,14 +163,39 @@ keep shipment events unmatched. Invalid shipment observations are unavailable,
 not inferred matches. A future source integration must establish allocation
 authority, freshness, quantity and unit compatibility before changing this.
 
-The `business-central-extension/app.json` manifest is a **starting point
-only** for a future read-only BC extension targeting BC 29 and AL runtime 18.
-It contains no AL objects, source adapter or shipment synchronization. Replace
-the placeholder publisher before publication, and verify that the target
-sandbox supports the specified versions and that IDs 50000–50099 do not
-conflict with installed extensions. The generated app ID is part of the
-extension's identity; do not change it after deployment without planning a
-data migration. No extension has been built or deployed.
+The `business-central-extension/` project is a **read-only AL extension design**
+for BC 29 / AL runtime 18 (IDs 50000–50099). It defines the
+`ASN Shipment Allocation` table and a read-only API page
+(`inventarmind/logistics/v1.0`, entity set `shipmentAllocations`) that
+exposes `ShipmentAllocationRecord`s as specified in
+[allocation_contract.py](agents/external_context/allocation_contract.py).
+Each record states the **shipped** quantity of one BC purchase line (joined by
+PO number and line number, which equals the API line's `sequence`) on one
+tracked shipment, identified by `shipmentProvider` (`TERMINAL49`, `AFTERSHIP`
+or `DHL`) and the provider's own `shipmentReference`, with a source record ID, revision, status and
+observation time. Reservation and outbound-demand fields (for example
+`allocatedQuantity`) are rejected by the contract because reserved stock is not
+the quantity aboard a shipment. The extension contains no insert path, HTTP
+calls or ERP updates: **how the logistics source populates the table is not yet
+defined**, and nothing is ingested by this application. The AL has **not been
+compiled** (this needs BC symbols from a connected environment) or deployed.
+Replace the placeholder publisher, and verify the target sandbox supports the
+specified versions and that the ID range is free. The app ID is part of the
+extension's identity; do not change it after deployment without planning a data
+migration.
+
+#### Live provider check
+
+`python -m agents.external_context.live_check weather|trends ...` and
+`live_check shipment --provider terminal49|aftership|dhl --reference <id>` run
+one provider through the real stdio MCP client and prints only a sanitized
+structure summary (counts, field types, timestamp ranges), never credentials
+or raw payloads. It exits non-zero unless the source is `available`. Set the
+provider credentials in the environment first. `trends` starts a paid Apify run
+(capped at USD 2) and requires `--confirm-paid-run`. No live provider call has
+been made yet; use the summaries to confirm the real payloads match the
+documented assumptions (for example the DHL response shape, the Terminal49 plan
+that permits reads, and that OpenWeather's five-day forecast is sufficient without alerts).
 
 ### Read-only sandbox purchase orders
 

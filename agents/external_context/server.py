@@ -4,12 +4,12 @@ import logging
 import os
 import re
 from datetime import datetime, timedelta, timezone
-from uuid import UUID
 
 import httpx
 from mcp.server.fastmcp import FastMCP
 
-from agents.external_context.shipment_mapping import MAPPING_UNAVAILABLE
+from agents.external_context.adapters import fetch_shipment
+from agents.external_context.http_settings import tls_verify
 
 mcp = FastMCP("inventarmind-external-context")
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -34,7 +34,7 @@ async def weather(latitude: float, longitude: float, location_id: str) -> dict:
         return _unavailable("openweathermap", "Invalid configured location")
     fetched = _now()
     try:
-        async with httpx.AsyncClient(timeout=20, follow_redirects=False) as client:
+        async with httpx.AsyncClient(timeout=20, follow_redirects=False, verify=tls_verify()) as client:
             response = await client.get(
                 "https://api.openweathermap.org/data/2.5/forecast",
                 params={"lat": latitude, "lon": longitude, "appid": key, "units": "metric"},
@@ -60,7 +60,7 @@ async def weather(latitude: float, longitude: float, location_id: str) -> dict:
                 "conditions": [item["main"] for item in entry["weather"]],
             })
         return {"source": "openweathermap", "status": "available", "observations": observations}
-    except (httpx.HTTPError, ValueError, KeyError, TypeError, OverflowError):
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, OverflowError, ImportError):
         return _unavailable("openweathermap", "Forecast request failed or returned invalid data")
 
 
@@ -79,7 +79,7 @@ async def trends(keywords: list[str], geography: str, max_charge_usd: float) -> 
         return _unavailable("apify_trends", "Invalid configured keywords, geography, or charge cap")
     fetched = _now()
     try:
-        async with httpx.AsyncClient(timeout=310, follow_redirects=False) as client:
+        async with httpx.AsyncClient(timeout=310, follow_redirects=False, verify=tls_verify()) as client:
             response = await client.post(
                 "https://api.apify.com/v2/actors/sondalabs~google-trends-scraper/run-sync-get-dataset-items",
                 headers={"Authorization": f"Bearer {token}"},
@@ -140,91 +140,14 @@ async def trends(keywords: list[str], geography: str, max_charge_usd: float) -> 
         if not observations:
             return _unavailable("apify_trends", "No trend observations were returned")
         return {"source": "apify_trends", "status": "available", "observations": observations}
-    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, ImportError):
         return _unavailable("apify_trends", "Actor request failed or returned invalid data; run outcome may be unknown")
 
 
 @mcp.tool()
-async def shipment(shipment_id: str) -> dict:
-    """Fetch an existing project44 shipment's tracking history, without changing it."""
-    base = os.getenv("PROJECT44_API_BASE", "")
-    client_id = os.getenv("PROJECT44_CLIENT_ID", "")
-    client_secret = os.getenv("PROJECT44_CLIENT_SECRET", "")
-    if not base or not client_id or not client_secret:
-        return _unavailable("project44", "Provider credentials or API region are not configured")
-    if not re.fullmatch(r"https://[a-z0-9-]+\.api\.project44\.com", base):
-        return _unavailable("project44", "Invalid project44 API region")
-    try:
-        identifier = str(UUID(shipment_id))
-    except ValueError:
-        return _unavailable("project44", "Invalid shipment ID")
-    fetched = _now()
-    try:
-        async with httpx.AsyncClient(timeout=20, follow_redirects=False) as client:
-            token_response = await client.post(
-                f"{base}/api/v4/oauth2/token",
-                data={"grant_type": "client_credentials", "client_id": client_id, "client_secret": client_secret},
-            )
-            token_response.raise_for_status()
-            token = token_response.json()["access_token"]
-            if not isinstance(token, str) or not token:
-                raise ValueError("Invalid access token")
-            response = await client.get(
-                f"{base}/api/v4/shipments/{identifier}/tracking/history",
-                headers={"Authorization": f"Bearer {token}"},
-            )
-            response.raise_for_status()
-            payload = response.json()
-        if payload["shipment"]["id"].lower() != identifier:
-            raise ValueError("Shipment identity mismatch")
-        observations = []
-        for event in payload.get("events", []):
-            if not isinstance(event, dict):
-                raise ValueError("Invalid event")
-            observed = event.get("estimateLastCalculatedDateTime") or event.get("receivedDateTime")
-            expiry = fetched + timedelta(hours=6)
-            if observed:
-                observed_at = datetime.fromisoformat(observed)
-                if observed_at.utcoffset() is None:
-                    raise ValueError("Shipment timestamp lacks a timezone")
-                expiry = min(expiry, observed_at + timedelta(hours=6))
-            planned = event.get("plannedDateTime")
-            estimate = event.get("estimateDateTime")
-            delay_hours = None
-            delay_status = "unavailable"
-            if planned and estimate:
-                planned_at = datetime.fromisoformat(planned)
-                estimated_at = datetime.fromisoformat(estimate)
-                if planned_at.utcoffset() is None or estimated_at.utcoffset() is None:
-                    raise ValueError("Shipment estimate or plan lacks a timezone")
-                hours = (estimated_at - planned_at).total_seconds() / 3600
-                if abs(hours) <= 365 * 24:
-                    delay_hours = round(max(hours, 0), 2)
-                    delay_status = "delayed" if hours > 0 else "not_delayed"
-                else:
-                    delay_status = "out_of_range"
-            observations.append({
-                "source": "project44",
-                "kind": "shipment_event",
-                "shipment_id": identifier,
-                "event_id": event.get("id"),
-                "event_type": event.get("type"),
-                "observed_at": observed,
-                "fetched_at": fetched.isoformat(),
-                "forecast_for": estimate,
-                "planned_at": planned,
-                "stop_id": event.get("stopId"),
-                "route_segment_id": event.get("routeSegmentId"),
-                "delay_hours": delay_hours,
-                "delay_status": delay_status,
-                "expires_at": expiry.isoformat(),
-                "confidence": None,
-                "mapping_status": "unmatched",
-                "mapping_reason": MAPPING_UNAVAILABLE,
-            })
-        return {"source": "project44", "status": "available", "observations": observations}
-    except (httpx.HTTPError, ValueError, KeyError, TypeError):
-        return _unavailable("project44", "Shipment request failed or returned invalid data")
+async def shipment(provider: str, reference: str) -> dict:
+    """Read one existing shipment's tracking from Terminal49, AfterShip or DHL, without changing it."""
+    return await fetch_shipment(provider, reference)
 
 
 if __name__ == "__main__":

@@ -17,8 +17,9 @@ from agents.external_context.shipment_mapping import (
     MAPPING_UNAVAILABLE,
     unmatched_shipment_observation,
 )
+from agents.external_context.shipment_providers import SHIPMENT_PROVIDERS
 from src.database import SessionLocal
-from src.models import ExternalContextReport, ExternalContextRun
+from src.models import ExternalContextLiveRun, ExternalContextReport, ExternalContextRun
 
 logger = logging.getLogger(__name__)
 
@@ -45,26 +46,33 @@ def get_latest(db: Session) -> dict[str, Any]:
             "status": "stale" if expiry <= now else "unverified",
             **report.result,
         })
-    run = db.scalar(select(ExternalContextRun).order_by(ExternalContextRun.day.desc()).limit(1))
-    if run is None:
+    daily = db.scalar(select(ExternalContextRun).order_by(ExternalContextRun.day.desc()).limit(1))
+    live = db.scalar(select(ExternalContextLiveRun).order_by(ExternalContextLiveRun.slot.desc()).limit(1))
+    if daily is None and live is None:
         return {
             "status": "unavailable",
             "reason": "No external context collection has completed",
             "sources": [],
             "reports": reports,
         }
-    if run.status != "complete" or run.snapshot is None:
-        return {
-            "status": "unavailable",
-            "reason": f"Collection for {run.day} is {run.status}; check operator logs",
-            "sources": [],
-            "reports": reports,
-        }
-    snapshot = dict(run.snapshot)
+    raw_sources: list[Any] = []
+    for run, label, identity in (
+        (daily, "trends", daily.day if daily else None), (live, "live", live.slot if live else None),
+    ):
+        if run is None:
+            continue
+        if run.status != "complete" or not isinstance(run.snapshot, dict):
+            raw_sources.append({
+                "source": f"{label}_collection", "status": "unavailable",
+                "reason": f"Collection {identity} is {run.status}; check operator logs", "observations": [],
+            })
+            continue
+        raw_sources.extend(run.snapshot.get("sources", []))
+    snapshot: dict[str, Any] = {}
     sources = []
-    for source in snapshot.get("sources", []):
+    for source in raw_sources:
         source = dict(source)
-        if source.get("source") == "project44":
+        if source.get("source") in SHIPMENT_PROVIDERS:
             source = {key: source[key] for key in ("source", "status", "reason", "observations") if key in source}
             if not isinstance(source.get("observations"), list):
                 source["status"] = "unavailable"
@@ -74,15 +82,15 @@ def get_latest(db: Session) -> dict[str, Any]:
         seen: dict[tuple, Any] = {}
         conflict = False
         for item in source.get("observations", []):
-            if source.get("source") == "project44" and not isinstance(item, dict):
+            if source.get("source") in SHIPMENT_PROVIDERS and not isinstance(item, dict):
                 source["status"] = "unavailable"
                 source["reason"] = "Invalid shipment observation; no PO impact can be established"
                 observations = []
                 break
             item = dict(item)
-            if source.get("source") == "project44" or item.get("kind") == "shipment_event":
+            if source.get("source") in SHIPMENT_PROVIDERS or item.get("kind") == "shipment_event":
                 try:
-                    if source.get("source") != "project44":
+                    if source.get("source") not in SHIPMENT_PROVIDERS:
                         raise ValueError("Unexpected shipment source")
                     item = unmatched_shipment_observation(item)
                 except ValueError:
@@ -124,38 +132,64 @@ def get_latest(db: Session) -> dict[str, Any]:
     snapshot["sources"] = sources
     statuses = {source.get("status") for source in sources}
     snapshot["status"] = "available" if statuses == {"available"} else "degraded"
-    snapshot["collection_day"] = run.day
+    snapshot["collection_day"] = daily.day if daily else None
+    snapshot["live_collection_slot"] = live.slot if live else None
     snapshot["advisory_only"] = True
     snapshot["mapping_warning"] = f"{MAPPING_UNAVAILABLE}; no affected PO is established."
     snapshot["reports"] = reports
     return snapshot
 
 
-async def collect_today(scope: dict[str, Any]) -> None:
-    day = _utcnow().date().isoformat()
+def _live_interval_hours() -> int:
+    try:
+        value = int(os.getenv("EXTERNAL_CONTEXT_LIVE_INTERVAL_HOURS", "3"))
+    except ValueError:
+        return 3
+    return value if 1 <= value <= 24 else 3
+
+
+def _live_slot(now: datetime) -> str:
+    interval = _live_interval_hours()
+    return f"{now.date().isoformat()}T{now.hour // interval * interval:02d}"
+
+
+async def _collect_once(
+    model: Any, key_field: str, key: str, scope: dict[str, Any], sections: tuple[str, ...],
+) -> None:
+    """Reserve the slot before calling providers so a restart cannot repeat the attempt."""
     with SessionLocal() as db:
-        db.add(ExternalContextRun(day=day, status="started"))
+        db.add(model(**{key_field: key}, status="started"))
         try:
             db.commit()
         except IntegrityError:
             db.rollback()
             return
         try:
-            snapshot = await collect(scope)
+            snapshot = await collect(scope, sections=sections)
         except Exception:
-            logger.exception("External context collection failed; no automatic retry for this day")
-            run = db.get(ExternalContextRun, day)
+            logger.exception("External context collection failed; no automatic retry for this period")
+            run = db.get(model, key)
             if run is not None:
                 run.status = "failed"
                 run.finished_at = _utcnow()
                 db.commit()
             return
-        run = db.get(ExternalContextRun, day)
+        run = db.get(model, key)
         if run is not None:
             run.snapshot = snapshot
             run.status = "complete"
             run.finished_at = _utcnow()
             db.commit()
+
+
+async def collect_today(scope: dict[str, Any]) -> None:
+    """Daily run for the paid trends source."""
+    await _collect_once(ExternalContextRun, "day", _utcnow().date().isoformat(), scope, ("trends",))
+
+
+async def collect_live(scope: dict[str, Any]) -> None:
+    """Frequent run for weather and shipment tracking, which expire within hours."""
+    await _collect_once(ExternalContextLiveRun, "slot", _live_slot(_utcnow()), scope, ("weather", "shipments"))
 
 
 async def scheduler() -> None:
@@ -168,5 +202,6 @@ async def scheduler() -> None:
         logger.error("External context enabled but scope is not configured or invalid; collection disabled")
         return
     while True:
+        await collect_live(scope)
         await collect_today(scope)
         await asyncio.sleep(600)
