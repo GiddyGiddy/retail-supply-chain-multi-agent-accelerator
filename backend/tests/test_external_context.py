@@ -10,8 +10,6 @@ from sqlalchemy import create_engine, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
-from uuid import UUID
-
 from agents.external_context import live_check, server, summarizer
 from agents.external_context.allocation_contract import ShipmentAllocationRecord
 import agents.external_context.client as context_client
