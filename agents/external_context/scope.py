@@ -1,8 +1,24 @@
 """Validate configured entity mappings before calling providers."""
 
 import json
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from agents.external_context.shipment_providers import normalize_reference
+
+
+class ShipmentTarget(BaseModel):
+    """An existing shipment, identified by the provider's own stable reference."""
+
+    model_config = ConfigDict(extra="forbid")
+    provider: Literal["terminal49", "aftership", "dhl"]
+    reference: str = Field(min_length=1, max_length=100)
+
+    @model_validator(mode="after")
+    def canonical_reference(self) -> "ShipmentTarget":
+        self.reference = normalize_reference(self.provider, self.reference)
+        return self
 
 
 class WeatherLocation(BaseModel):
@@ -29,7 +45,7 @@ class CollectionScope(BaseModel):
     model_config = ConfigDict(extra="forbid")
     weather: list[WeatherLocation] = Field(default_factory=list, max_length=20)
     trends: TrendsScope | None = None
-    shipments: list[str] = Field(default_factory=list, max_length=20)
+    shipments: list[ShipmentTarget] = Field(default_factory=list, max_length=20)
 
     @model_validator(mode="after")
     def nonempty(self) -> "CollectionScope":

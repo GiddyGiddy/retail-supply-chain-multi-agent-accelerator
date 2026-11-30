@@ -13,16 +13,29 @@ from mcp.types import TextContent
 from agents.external_context.shipment_mapping import unmatched_shipment_observation
 
 
-async def collect(scope: dict[str, Any]) -> dict[str, Any]:
-    environment = {
-        key: os.environ[key]
-        for key in (
-            "PATH", "SYSTEMROOT", "WINDIR", "PYTHONPATH",
-            "OPENWEATHER_API_KEY", "APIFY_API_TOKEN",
-            "PROJECT44_API_BASE", "PROJECT44_CLIENT_ID", "PROJECT44_CLIENT_SECRET",
-        )
-        if key in os.environ
-    }
+_PROVIDER_KEYS = (
+    "OPENWEATHER_API_KEY", "APIFY_API_TOKEN", "TERMINAL49_API_KEY", "AFTERSHIP_API_KEY", "DHL_API_KEY",
+)
+# Needed for outbound HTTPS behind corporate proxies and TLS inspection.
+_NETWORK_SETTINGS = (
+    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR",
+    "EXTERNAL_CONTEXT_SYSTEM_CA_STORE",
+)
+
+
+def server_environment() -> dict[str, str]:
+    """Environment passed to the MCP server subprocess: an allowlist, not the full environment."""
+    names = ("PATH", "SYSTEMROOT", "WINDIR", "PYTHONPATH", *_PROVIDER_KEYS, *_NETWORK_SETTINGS)
+    return {key: os.environ[key] for key in names if key in os.environ}
+
+
+ALL_SECTIONS = ("weather", "trends", "shipments")
+
+
+async def collect(scope: dict[str, Any], sections: tuple[str, ...] = ALL_SECTIONS) -> dict[str, Any]:
+    """Collect only the requested scope sections; others are neither called nor reported."""
+    wanted = set(sections)
+    environment = server_environment()
     server = StdioServerParameters(
         command=sys.executable,
         args=["-m", "agents.external_context.server"],
@@ -33,24 +46,26 @@ async def collect(scope: dict[str, Any]) -> dict[str, Any]:
         async with ClientSession(read, write, read_timeout_seconds=timedelta(seconds=320)) as session:
             await session.initialize()
             calls: list[tuple[str, dict[str, Any]]] = []
-            calls.extend(("weather", location) for location in scope.get("weather", []))
-            if not scope.get("weather"):
-                results.append({"source": "openweathermap", "status": "unavailable",
-                                "reason": "No location mapping configured", "observations": []})
+            if "weather" in wanted:
+                calls.extend(("weather", location) for location in scope.get("weather", []))
+                if not scope.get("weather"):
+                    results.append({"source": "openweathermap", "status": "unavailable",
+                                    "reason": "No location mapping configured", "observations": []})
             trends_config = scope.get("trends")
-            if trends_config:
+            if "trends" in wanted and trends_config:
                 calls.append(("trends", {
                     "keywords": list(dict.fromkeys(item["keyword"] for item in trends_config["mappings"])),
                     "geography": trends_config["geography"],
                     "max_charge_usd": 2.0,
                 }))
-            else:
+            elif "trends" in wanted:
                 results.append({"source": "apify_trends", "status": "unavailable",
                                 "reason": "No keyword and SKU/location mapping configured", "observations": []})
-            calls.extend(("shipment", {"shipment_id": item}) for item in scope.get("shipments", []))
-            if not scope.get("shipments"):
-                results.append({"source": "project44", "status": "unavailable",
-                                "reason": "No shipment IDs configured", "observations": []})
+            if "shipments" in wanted:
+                calls.extend(("shipment", dict(item)) for item in scope.get("shipments", []))
+                if not scope.get("shipments"):
+                    results.append({"source": "shipment_tracking", "status": "unavailable",
+                                    "reason": "No shipment references configured", "observations": []})
             for name, arguments in calls:
                 result = await session.call_tool(name, arguments)
                 try:
@@ -67,9 +82,10 @@ async def collect(scope: dict[str, Any]) -> dict[str, Any]:
                         or any(not isinstance(item, dict) for item in data["observations"])
                     ):
                         raise ValueError("Invalid MCP result")
-                    expected_source = {
-                        "weather": "openweathermap", "trends": "apify_trends", "shipment": "project44",
-                    }[name]
+                    expected_source = (
+                        arguments["provider"] if name == "shipment"
+                        else {"weather": "openweathermap", "trends": "apify_trends"}[name]
+                    )
                     if data["source"] != expected_source:
                         raise ValueError("MCP result has an unexpected source")
                     if name != "shipment" and any(
@@ -79,14 +95,16 @@ async def collect(scope: dict[str, Any]) -> dict[str, Any]:
                     if name == "shipment":
                         data["observations"] = [
                             unmatched_shipment_observation(
-                                item, expected_shipment_id=arguments["shipment_id"]
+                                item, expected_provider=arguments["provider"],
+                                expected_reference=arguments["reference"],
                             )
                             for item in data["observations"]
                         ]
                         data = {key: data[key] for key in ("source", "status", "reason", "observations") if key in data}
-                except (ValueError, TypeError):
+                except (ValueError, TypeError, KeyError):
                     results.append({
-                        "source": name, "status": "unavailable",
+                        "source": arguments["provider"] if name == "shipment" else name,
+                        "status": "unavailable",
                         "reason": "MCP tool failed or returned invalid data", "observations": [],
                     })
                     continue

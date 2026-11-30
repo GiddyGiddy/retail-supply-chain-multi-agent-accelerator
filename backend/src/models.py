@@ -36,6 +36,20 @@ class ExternalContextRun(Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class ExternalContextLiveRun(Base):
+    """One collection attempt per time slot for free, frequently refreshed sources."""
+
+    __tablename__ = "external_context_live_runs"
+
+    slot: Mapped[str] = mapped_column(String(16), primary_key=True)
+    status: Mapped[str] = mapped_column(String(20), nullable=False)
+    snapshot: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class ExternalContextReport(Base):
     __tablename__ = "external_context_reports"
 
@@ -68,7 +82,7 @@ class ShipmentAllocationCandidateRecord(Base):
         CheckConstraint("allocated_quantity > 0", name="ck_allocation_candidate_positive_quantity"),
         CheckConstraint("expires_at > observed_at", name="ck_allocation_candidate_evidence_period"),
         Index("ix_allocation_candidate_line", "tenant_id", "environment", "company_id", "purchase_order_line_id"),
-        Index("ix_allocation_candidate_shipment", "tenant_id", "environment", "company_id", "shipment_id"),
+        Index("ix_allocation_candidate_shipment", "tenant_id", "environment", "company_id", "shipment_provider", "shipment_reference"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
@@ -77,7 +91,8 @@ class ShipmentAllocationCandidateRecord(Base):
     company_id: Mapped[str] = mapped_column(String(36), nullable=False)
     purchase_order_id: Mapped[str] = mapped_column(String(36), nullable=False)
     purchase_order_line_id: Mapped[str] = mapped_column(String(36), nullable=False)
-    shipment_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    shipment_provider: Mapped[str] = mapped_column(String(20), nullable=False)
+    shipment_reference: Mapped[str] = mapped_column(String(100), nullable=False)
     container_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
     item_number: Mapped[str] = mapped_column(String(100), nullable=False)
     allocated_quantity: Mapped[Decimal] = mapped_column(Numeric(38, 12), nullable=False)

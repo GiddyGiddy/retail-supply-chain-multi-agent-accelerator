@@ -11,7 +11,7 @@ from urllib.parse import urljoin, urlsplit
 from uuid import UUID
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, ValidationError
 
 from agents.tools.business_central import API_HOST, SCOPE, TOKEN_URL
 
@@ -82,6 +82,7 @@ class _Line(BaseModel):
     model_config = ConfigDict(populate_by_name=True, allow_inf_nan=False)
     id: UUID
     document_id: UUID = Field(alias="documentId")
+    sequence: StrictInt = Field(gt=0)
     line_type: str = Field(alias="lineType")
     item_number: str = Field(min_length=1, alias="lineObjectNumber")
     item_id: UUID | None = Field(default=None, alias="itemId")
@@ -96,6 +97,7 @@ class _Line(BaseModel):
 
 class PurchaseOrderLineView(BaseModel):
     id: UUID
+    sequence: int | None = None
     item_number: str
     item_id: UUID | None
     item_variant_id: UUID | None
@@ -213,7 +215,7 @@ class BusinessCentralReadClient:
                 for raw_line in self._pages(
                     f"purchaseOrders({order.id})/purchaseOrderLines", token,
                     fields=(
-                        "id,documentId,lineType,lineObjectNumber,itemId,itemVariantId,locationId,"
+                        "id,documentId,sequence,lineType,lineObjectNumber,itemId,itemVariantId,locationId,"
                         "unitOfMeasureCode,quantity,receivedQuantity,expectedReceiptDate"
                     ),
                 ):
@@ -226,7 +228,7 @@ class BusinessCentralReadClient:
                         raise BusinessCentralReadError("Business Central returned an ambiguous purchase order line")
                     seen_lines.add(line.id)
                     lines.append(PurchaseOrderLineView(
-                        id=line.id, item_number=line.item_number, item_id=line.item_id,
+                        id=line.id, sequence=line.sequence, item_number=line.item_number, item_id=line.item_id,
                         item_variant_id=line.item_variant_id, location_id=line.location_id,
                         unit_of_measure=line.unit_of_measure, quantity=line.quantity,
                         received_quantity=line.received_quantity,

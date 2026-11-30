@@ -12,15 +12,16 @@ interface DashboardProps {
 interface ExternalContext {
   status: string;
   reason?: string;
-  collection_day?: string;
+  collection_day?: string | null;
+  live_collection_slot?: string | null;
   mapping_warning?: string;
   sources: {
     source: string; status: string; reason?: string;
     observations: {
       kind: string; status: string; location_id?: string; forecast_for?: string;
       temperature_c?: number; conditions?: string[]; keyword?: string; value?: number | null;
-      observed_at?: string; shipment_id?: string; event_type?: string; mapping_reason?: string;
-      delay_hours?: number | null; delay_status?: string;
+      observed_at?: string; shipment_provider?: string; shipment_reference?: string; event_type?: string; mapping_reason?: string;
+      delay_hours?: number | null; delay_status?: string; partial?: boolean;
     }[];
   }[];
   reports?: { id: string; source: string; status: string; summary: string; candidates: { fact: string; evidence_quote: string }[] }[];
@@ -111,7 +112,7 @@ export function Dashboard({ account }: DashboardProps) {
         {!context && !contextError && <p className="muted">Loading external context…</p>}
         {context && (
           <>
-            <p>Status: {context.status}{context.collection_day ? ` · collected ${context.collection_day} UTC` : ""}</p>
+            <p>Status: {context.status}{context.live_collection_slot ? ` · weather and shipments collected ${context.live_collection_slot}h UTC` : ""}{context.collection_day ? ` · trends collected ${context.collection_day} UTC` : ""}</p>
             {context.reason && <p className="muted">{context.reason}</p>}
             <p className="muted">{context.mapping_warning ?? "No shipment-to-PO impact is established."}</p>
             <ul>
@@ -125,9 +126,9 @@ export function Dashboard({ account }: DashboardProps) {
                         {observation.kind === "weather_forecast" &&
                           `${observation.location_id}: ${observation.conditions?.join(", ")}; ${observation.temperature_c} °C at ${observation.forecast_for}`}
                         {observation.kind === "search_interest" &&
-                          `${observation.keyword}: ${observation.value ?? "no data"}/100 on ${observation.observed_at}`}
+                          `${observation.keyword}: ${observation.value ?? "no data"}/100 on ${observation.observed_at}${observation.partial ? " (partial period, may be understated)" : ""}`}
                         {observation.kind === "shipment_event" &&
-                          `${observation.shipment_id}: ${observation.event_type ?? "unknown event"}; event delay ${observation.delay_hours ?? "unknown"} hours (${observation.delay_status}); ${observation.mapping_reason}`}
+                          `${observation.shipment_provider} ${observation.shipment_reference}: ${observation.event_type ?? "unknown event"}; estimated delay ${observation.delay_hours ?? "unknown"} hours (${observation.delay_status}); ${observation.mapping_reason}`}
                         {` · ${observation.status}`}
                       </li>
                     ))}

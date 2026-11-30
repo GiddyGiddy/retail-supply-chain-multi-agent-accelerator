@@ -7,6 +7,8 @@ from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
+from agents.external_context.shipment_providers import SHIPMENT_PROVIDERS, normalize_reference
+
 MAPPING_UNAVAILABLE = "No authoritative shipment-to-PO-line mapping is configured"
 
 
@@ -20,7 +22,8 @@ class ShipmentAllocationCandidate(BaseModel):
     company_id: UUID
     purchase_order_id: UUID
     purchase_order_line_id: UUID
-    shipment_id: UUID
+    shipment_provider: Literal["terminal49", "aftership", "dhl"]
+    shipment_reference: str = Field(min_length=1, max_length=100)
     container_id: str | None = Field(default=None, min_length=1, max_length=100)
     item_number: str = Field(min_length=1, max_length=100)
     allocated_quantity: Decimal = Field(gt=0, max_digits=38, decimal_places=12)
@@ -35,34 +38,42 @@ class ShipmentAllocationCandidate(BaseModel):
     def validate_period(self) -> "ShipmentAllocationCandidate":
         if self.expires_at <= self.observed_at:
             raise ValueError("Allocation evidence expiry must follow its observation time")
+        self.shipment_reference = normalize_reference(self.shipment_provider, self.shipment_reference)
         return self
 
 
 _SHIPMENT_FIELDS = (
-    "source", "kind", "shipment_id", "event_id", "event_type", "observed_at", "fetched_at",
-    "forecast_for", "planned_at", "stop_id", "route_segment_id", "delay_hours", "delay_status",
-    "expires_at", "confidence",
+    "source", "kind", "shipment_provider", "shipment_reference", "event_id", "event_type",
+    "observed_at", "fetched_at", "forecast_for", "planned_at", "actual_at", "delay_hours",
+    "delay_status", "expires_at", "confidence",
 )
 
 
 def unmatched_shipment_observation(
-    observation: Mapping[str, Any], *, expected_shipment_id: str | None = None
+    observation: Mapping[str, Any], *, expected_provider: str | None = None,
+    expected_reference: str | None = None,
 ) -> dict[str, Any]:
     """Remove unverified impacts even if an upstream provider claims a match."""
-    if observation.get("source") != "project44" or observation.get("kind") != "shipment_event":
-        raise ValueError("Invalid project44 shipment observation")
+    provider = observation.get("source")
+    if provider not in SHIPMENT_PROVIDERS or observation.get("kind") != "shipment_event":
+        raise ValueError("Invalid shipment observation")
     try:
-        shipment_id = UUID(observation["shipment_id"])
-        if expected_shipment_id is not None and shipment_id != UUID(expected_shipment_id):
-            raise ValueError("Unexpected project44 shipment ID")
+        if observation.get("shipment_provider") != provider:
+            raise ValueError("Shipment provider mismatch")
+        reference = normalize_reference(provider, observation["shipment_reference"])
+        if expected_provider is not None and (
+            provider != expected_provider
+            or reference != normalize_reference(provider, expected_reference)
+        ):
+            raise ValueError("Unexpected shipment reference")
         fetched_at = datetime.fromisoformat(observation["fetched_at"])
         expires_at = datetime.fromisoformat(observation["expires_at"])
         if fetched_at.utcoffset() is None or expires_at.utcoffset() is None:
             raise ValueError("Shipment timestamps must include a timezone")
     except (KeyError, TypeError, AttributeError) as error:
-        raise ValueError("Invalid project44 shipment identity or timestamps") from error
+        raise ValueError("Invalid shipment identity or timestamps") from error
     safe = {field: observation[field] for field in _SHIPMENT_FIELDS if field in observation}
-    safe["shipment_id"] = str(shipment_id)
+    safe["shipment_reference"] = reference
     safe["mapping_status"] = "unmatched"
     safe["mapping_reason"] = MAPPING_UNAVAILABLE
     return safe
