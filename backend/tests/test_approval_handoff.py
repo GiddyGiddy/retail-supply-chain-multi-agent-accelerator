@@ -182,9 +182,9 @@ def prepare_sandbox_dispatch(api, monkeypatch):
     monkeypatch.setenv("BC_STANDARD_DISPATCH_ENABLED", "false")
     monkeypatch.setattr(purchase_order_dispatch, "settings", SimpleNamespace(auth_enabled=True))
     config = purchase_order_dispatch.BusinessCentralConfig(
-        tenant_id="8d132419-f288-4bcb-b3b9-42e1ffc6d824",
-        environment="InventarMind",
-        company_id="6ecc6e3d-f6bb-f111-85be-7c1e52401c43",
+        tenant_id="a06a9946-783a-4818-b772-9d85ac1827a9",
+        environment="InventarMind_BC",
+        company_id="72839efa-33d7-f111-9260-e4fade46006f",
         client_id="11111111-1111-4111-8111-111111111111",
         client_secret="test-secret",
         local_currency="EUR",
@@ -395,7 +395,7 @@ def test_sandbox_real_verifier_failure_never_claims_handoff(api, monkeypatch, fa
         if request.method == "POST":
             return httpx.Response(200, json={"access_token": "test-token"})
         return httpx.Response(200, json={
-            "name": "InventarMind",
+            "name": "InventarMind_BC",
             "applicationFamily": "BusinessCentral",
             "aadTenantId": EXPECTED_TENANT_ID,
             "type": "Production" if failure == "production" else "Sandbox",

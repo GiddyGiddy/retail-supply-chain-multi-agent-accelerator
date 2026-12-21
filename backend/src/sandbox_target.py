@@ -4,11 +4,12 @@ from uuid import UUID
 
 import httpx
 
+from agents.external_context.http_settings import tls_verify
 from agents.tools.business_central import API_HOST, SCOPE, TOKEN_URL, BusinessCentralConfig
 
-EXPECTED_TENANT_ID = "8d132419-f288-4bcb-b3b9-42e1ffc6d824"
-EXPECTED_ENVIRONMENT = "InventarMind"
-EXPECTED_COMPANY_ID = "6ecc6e3d-f6bb-f111-85be-7c1e52401c43"
+EXPECTED_TENANT_ID = "a06a9946-783a-4818-b772-9d85ac1827a9"
+EXPECTED_ENVIRONMENT = "InventarMind_BC"
+EXPECTED_COMPANY_ID = "72839efa-33d7-f111-9260-e4fade46006f"
 ADMIN_ENVIRONMENT_URL = (
     f"{API_HOST}/admin/v2.29/applications/BusinessCentral/environments/{EXPECTED_ENVIRONMENT}"
 )
@@ -62,7 +63,7 @@ def verify_sandbox_target(
         raise SandboxVerificationError("A separate sandbox verifier identity and Business Central client ID are required")
 
     try:
-        with httpx.Client(transport=transport, timeout=15.0, follow_redirects=False) as client:
+        with httpx.Client(transport=transport, timeout=15.0, follow_redirects=False, verify=tls_verify()) as client:
             response = client.post(
                 TOKEN_URL.format(tenant=EXPECTED_TENANT_ID),
                 data={
@@ -80,6 +81,10 @@ def verify_sandbox_target(
             response = client.get(ADMIN_ENVIRONMENT_URL, headers={"Authorization": f"Bearer {token}"})
             response.raise_for_status()
             body = response.json()
+    except ImportError as error:
+        raise SandboxVerificationError(
+            "EXTERNAL_CONTEXT_SYSTEM_CA_STORE is set but the truststore package is not installed"
+        ) from error
     except (httpx.HTTPError, ValueError) as error:
         raise SandboxVerificationError("Could not verify the environment with Business Central Admin Center") from error
 

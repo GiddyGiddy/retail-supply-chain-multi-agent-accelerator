@@ -2,7 +2,9 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from uuid import uuid4
 
-from sqlalchemy import JSON, CheckConstraint, DateTime, ForeignKey, Index, Numeric, String, Text
+from sqlalchemy import (
+    JSON, CheckConstraint, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from src.database import Base
@@ -105,6 +107,85 @@ class ShipmentAllocationCandidateRecord(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc)
     )
+
+
+class ShipmentManifest(Base):
+    """One submitted revision of a manifest. A later revision replaces the whole earlier one."""
+
+    __tablename__ = "shipment_manifests"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id", "environment", "company_id", "source_name", "manifest_id", "revision",
+            name="uq_shipment_manifest_revision",
+        ),
+        CheckConstraint("status in ('active', 'cancelled')", name="ck_shipment_manifest_status"),
+        CheckConstraint("revision >= 1", name="ck_shipment_manifest_revision"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    tenant_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    environment: Mapped[str] = mapped_column(String(40), nullable=False)
+    company_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    source_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    source_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    manifest_id: Mapped[str] = mapped_column(String(100), nullable=False)
+    supplier_code: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False)
+    content_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    submitted_by: Mapped[str] = mapped_column(String(255), nullable=False)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    received_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+    lines: Mapped[list["ShipmentManifestLine"]] = relationship(
+        back_populates="manifest", cascade="all, delete-orphan"
+    )
+
+
+class ShipmentManifestLine(Base):
+    """A submitter's claim about one allocation. It stays unverified until later checks pass."""
+
+    __tablename__ = "shipment_manifest_lines"
+    __table_args__ = (
+        UniqueConstraint("manifest_pk", "source_allocation_id", name="uq_manifest_line_identity"),
+        CheckConstraint("allocated_qty > 0", name="ck_manifest_line_positive_quantity"),
+        CheckConstraint(
+            "resolution_status in ('pending', 'resolved', 'unresolved', 'ambiguous', 'error')",
+            name="ck_manifest_line_resolution_status",
+        ),
+        CheckConstraint("status in ('unverified', 'verified')", name="ck_manifest_line_status"),
+        Index("ix_manifest_line_po", "po_number", "po_line_no"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    manifest_pk: Mapped[str] = mapped_column(ForeignKey("shipment_manifests.id"), nullable=False)
+    source_allocation_id: Mapped[str] = mapped_column(String(100), nullable=False)
+    po_number: Mapped[str] = mapped_column(String(20), nullable=False)
+    po_line_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    item_sku: Mapped[str] = mapped_column(String(50), nullable=False)
+    gtin: Mapped[str | None] = mapped_column(String(14), nullable=True)
+    allocated_qty: Mapped[Decimal] = mapped_column(Numeric(38, 12), nullable=False)
+    uom: Mapped[str] = mapped_column(String(10), nullable=False)
+    transport_mode: Mapped[str] = mapped_column(String(10), nullable=False)
+    carrier_code: Mapped[str] = mapped_column(String(20), nullable=False)
+    tracker_provider: Mapped[str] = mapped_column(String(20), nullable=False)
+    master_bol: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    tracking_number: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    container_number: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    sscc: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    etd: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="unverified")
+    shipment_reference: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    resolution_status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending")
+    resolution_reason: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    validation_reasons: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    validated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    bc_snapshot_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    bc_purchase_order_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    bc_purchase_order_line_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    manifest: Mapped[ShipmentManifest] = relationship(back_populates="lines")
 
 
 class PurchaseOrderDispatch(Base):

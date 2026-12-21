@@ -1,20 +1,25 @@
 import asyncio
 import logging
 from contextlib import asynccontextmanager, suppress
+from datetime import datetime
+from decimal import Decimal
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi import Depends, FastAPI, HTTPException, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from openai import OpenAIError
-from pydantic import ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError
 from sqlalchemy import select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, selectinload
 
 from agents.graph.registry import agent_catalog
 from agents.graph.workflow import run_supply_chain_workflow
+from agents.external_context.manifest import ManifestSubmission
+from agents.external_context.resolvers import ShipmentResolver
 from agents.external_context.summarizer import summarize_approved_report
+from src.allocation_validation import validate_allocations
 from src.auth import CurrentUser, get_current_user, require_approval_user
 from src.config.settings import settings
 from src.database import Base, engine, get_db
@@ -24,7 +29,13 @@ from src.integrations.business_central_reader import (
     BusinessCentralReadClient, BusinessCentralReadConfig, BusinessCentralReadConfigError,
     BusinessCentralReadError, OpenPurchaseOrders,
 )
-from src.models import Approval, BusinessCentralOrderSnapshot, ExternalContextReport, PurchaseOrderDispatch
+from src.manifests import (
+    ManifestConfigError, ManifestConflict, ManifestNotFound, current_manifests, manifest_lines,
+    manifest_scope_from_env, resolve_manifest, submit_manifest,
+)
+from src.models import (
+    Approval, BusinessCentralOrderSnapshot, ExternalContextReport, PurchaseOrderDispatch, ShipmentManifestLine as ManifestLine,
+)
 from src.purchase_order_dispatch import dispatch_held_order, reconcile_sandbox_order, recover_sandbox_draft
 from src.sandbox_proposal import build_sandbox_proposal, sandbox_proposals_enabled
 from src.sandbox_target import SandboxVerificationError, SandboxVerifierCredentials, verify_sandbox_target
@@ -39,6 +50,63 @@ logger = logging.getLogger(__name__)
 
 class SyncedPurchaseOrders(OpenPurchaseOrders):
     snapshot_id: UUID
+
+
+class ManifestLineView(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    source_allocation_id: str
+    po_number: str
+    po_line_no: int
+    item_sku: str
+    allocated_qty: Decimal
+    uom: str
+    transport_mode: str
+    carrier_code: str
+    tracker_provider: str
+    master_bol: str | None
+    tracking_number: str | None
+    container_number: str | None
+    sscc: str | None
+    status: str
+    shipment_reference: str | None
+    resolution_status: str
+    resolution_reason: str | None
+    resolved_at: datetime | None
+    validation_reasons: list[str] | None
+    validated_at: datetime | None
+    bc_purchase_order_line_id: str | None
+
+
+class ValidationSummary(BaseModel):
+    snapshot_id: str | None
+    snapshot_fetched_at: datetime | None
+    manifests: int
+    lines: int
+    by_status: dict[str, int]
+    by_reason: dict[str, int]
+
+
+class ResolutionSummary(BaseModel):
+    manifest_id: str
+    revision: int
+    lookups: int
+    lines: int
+    by_status: dict[str, int]
+    by_reason: dict[str | None, int]
+
+
+class ManifestSummary(BaseModel):
+    id: str
+    source_type: str
+    source_name: str
+    manifest_id: str
+    revision: int
+    status: str
+    line_count: int
+    received_at: datetime
+    duplicate: bool = False
 
 
 @asynccontextmanager
@@ -169,6 +237,114 @@ def latest_sandbox_purchase_orders(
     except ValidationError as error:
         logger.error("Stored Business Central purchase order snapshot is invalid")
         raise HTTPException(status_code=503, detail="Stored purchase order snapshot is invalid") from error
+
+
+@app.post("/api/shipment-manifests", response_model=ManifestSummary, status_code=201)
+def submit_shipment_manifest(
+    submission: ManifestSubmission,
+    response: Response,
+    user: Annotated[CurrentUser, Depends(require_approval_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> ManifestSummary:
+    try:
+        scope = manifest_scope_from_env()
+    except ManifestConfigError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    try:
+        manifest, created = submit_manifest(db, scope, submission, user.subject)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except ManifestConflict as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except SQLAlchemyError as error:
+        db.rollback()
+        logger.error("Could not store the shipment manifest")
+        raise HTTPException(status_code=503, detail="Could not store the manifest") from error
+    if not created:
+        response.status_code = 200
+    return ManifestSummary(
+        id=manifest.id, source_type=manifest.source_type, source_name=manifest.source_name,
+        manifest_id=manifest.manifest_id, revision=manifest.revision, status=manifest.status,
+        line_count=len(manifest.lines), received_at=manifest.received_at, duplicate=not created,
+    )
+
+
+@app.get("/api/shipment-manifests", response_model=list[ManifestSummary])
+def list_shipment_manifests(
+    _: Annotated[CurrentUser, Depends(require_approval_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> list[ManifestSummary]:
+    try:
+        scope = manifest_scope_from_env()
+    except ManifestConfigError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    try:
+        rows = current_manifests(db, scope)
+    except SQLAlchemyError as error:
+        logger.error("Could not read shipment manifests")
+        raise HTTPException(status_code=503, detail="Could not read manifests") from error
+    return [
+        ManifestSummary(
+            id=manifest.id, source_type=manifest.source_type, source_name=manifest.source_name,
+            manifest_id=manifest.manifest_id, revision=manifest.revision, status=manifest.status,
+            line_count=count, received_at=manifest.received_at,
+        )
+        for manifest, count in rows
+    ]
+
+
+@app.post("/api/shipment-manifests/validate", response_model=ValidationSummary)
+def validate_shipment_manifests(
+    _: Annotated[CurrentUser, Depends(require_approval_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> dict:
+    """Re-check all current manifest rows against the latest saved BC snapshot. No BC call is made."""
+    try:
+        return validate_allocations(db, manifest_scope_from_env())
+    except ManifestConfigError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except SQLAlchemyError as error:
+        db.rollback()
+        logger.error("Could not validate shipment manifests")
+        raise HTTPException(status_code=503, detail="Could not validate manifests") from error
+
+
+@app.get("/api/shipment-manifests/{manifest_pk}/lines", response_model=list[ManifestLineView])
+def list_manifest_lines(
+    manifest_pk: str,
+    _: Annotated[CurrentUser, Depends(require_approval_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> list[ManifestLine]:
+    try:
+        return manifest_lines(db, manifest_scope_from_env(), manifest_pk)
+    except ManifestConfigError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except ManifestNotFound as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+
+
+@app.post("/api/shipment-manifests/{manifest_pk}/resolve", response_model=ResolutionSummary)
+def resolve_shipment_manifest(
+    manifest_pk: str,
+    _: Annotated[CurrentUser, Depends(require_approval_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> dict:
+    try:
+        scope = manifest_scope_from_env()
+        with ShipmentResolver() as resolver:
+            return resolve_manifest(db, scope, manifest_pk, resolver)
+    except ManifestConfigError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except ManifestNotFound as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except ManifestConflict as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except SQLAlchemyError as error:
+        db.rollback()
+        logger.error("Could not record shipment resolutions")
+        raise HTTPException(status_code=503, detail="Could not record resolutions") from error
 
 
 @app.post("/api/external-context/reports", status_code=status.HTTP_201_CREATED)
