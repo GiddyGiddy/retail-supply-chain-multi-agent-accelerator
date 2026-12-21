@@ -58,9 +58,9 @@ def transport_for(body, calls):
 
 @pytest.mark.parametrize("wrapped", [True, False])
 def test_verifies_pinned_sandbox_without_enabling_writes(wrapped):
-    assert EXPECTED_TENANT_ID == "8d132419-f288-4bcb-b3b9-42e1ffc6d824"
-    assert EXPECTED_ENVIRONMENT == "InventarMind"
-    assert EXPECTED_COMPANY_ID == "6ecc6e3d-f6bb-f111-85be-7c1e52401c43"
+    assert EXPECTED_TENANT_ID == "a06a9946-783a-4818-b772-9d85ac1827a9"
+    assert EXPECTED_ENVIRONMENT == "InventarMind_BC"
+    assert EXPECTED_COMPANY_ID == "72839efa-33d7-f111-9260-e4fade46006f"
     calls = []
     verify_sandbox_target(
         target(), SandboxVerifierCredentials(VERIFIER_CLIENT, "secret"),

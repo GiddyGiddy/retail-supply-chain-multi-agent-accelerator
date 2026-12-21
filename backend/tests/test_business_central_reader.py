@@ -183,6 +183,42 @@ def test_reader_disabled_and_write_identity_reuse_are_rejected(monkeypatch):
         _config().validate()
 
 
+def test_reader_and_verifier_use_the_opt_in_system_certificate_store(monkeypatch):
+    import ssl
+
+    from src import sandbox_target
+
+    captured = []
+    real_client = httpx.Client
+
+    def spy(*args, **kwargs):
+        captured.append(kwargs.get("verify"))
+        return real_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "Client", spy)
+    monkeypatch.delenv("BC_CLIENT_ID", raising=False)
+    monkeypatch.delenv("EXTERNAL_CONTEXT_SYSTEM_CA_STORE", raising=False)
+    with BusinessCentralReadClient(_config()):
+        pass
+    assert captured == [True]
+    monkeypatch.setenv("EXTERNAL_CONTEXT_SYSTEM_CA_STORE", "true")
+    with BusinessCentralReadClient(_config()):
+        pass
+    assert isinstance(captured[1], ssl.SSLContext) and captured[1].verify_mode == ssl.CERT_REQUIRED
+    with pytest.raises(SandboxVerificationError):
+        sandbox_target.verify_sandbox_target(
+            SimpleNamespace(
+                tenant_id=sandbox_target.EXPECTED_TENANT_ID, environment=sandbox_target.EXPECTED_ENVIRONMENT,
+                company_id=sandbox_target.EXPECTED_COMPANY_ID, client_id=CLIENT,
+            ),
+            sandbox_target.SandboxVerifierCredentials(
+                "44444444-4444-4444-4444-444444444444", "x",
+            ),
+            transport=httpx.MockTransport(lambda request: httpx.Response(500)),
+        )
+    assert isinstance(captured[-1], ssl.SSLContext)
+
+
 def test_sandbox_endpoint_is_disabled_without_configuration(monkeypatch):
     monkeypatch.delenv("BC_READ_ENABLED", raising=False)
     app.dependency_overrides[auth.require_approval_user] = lambda: auth.CurrentUser("approver")

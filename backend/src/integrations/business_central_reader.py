@@ -13,6 +13,7 @@ from uuid import UUID
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, ValidationError
 
+from agents.external_context.http_settings import tls_verify
 from agents.tools.business_central import API_HOST, SCOPE, TOKEN_URL
 
 MAX_PAGES = 100
@@ -130,7 +131,13 @@ class BusinessCentralReadClient:
     ) -> None:
         config.validate()
         self.config = config
-        self._http = httpx.Client(transport=transport, timeout=20.0, follow_redirects=False)
+        try:
+            verify = tls_verify()
+        except ImportError as error:
+            raise BusinessCentralReadConfigError(
+                "EXTERNAL_CONTEXT_SYSTEM_CA_STORE is set but the truststore package is not installed"
+            ) from error
+        self._http = httpx.Client(transport=transport, timeout=20.0, follow_redirects=False, verify=verify)
 
     def __enter__(self) -> "BusinessCentralReadClient":
         return self

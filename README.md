@@ -184,6 +184,83 @@ specified versions and that the ID range is free. The app ID is part of the
 extension's identity; do not change it after deployment without planning a data
 migration.
 
+### Shipment manifests (allocation claims)
+
+Suppliers, forwarders or 3PLs describe which PO lines and quantities are in which
+container or parcel. An approver submits these with
+`POST /api/shipment-manifests` (`GET` lists the latest revision of each). Two
+formats are accepted: a nested JSON document (one shipment, many containers or
+parcels) or flat CSV with the columns `allocation_id, po_number, po_line_no,
+item_sku, gtin, allocated_qty, uom, transport_mode, carrier_scac,
+master_bol_or_tracking, container_or_sscc, tracker_provider, etd_utc` (`gtin` and
+`etd_utc` optional). Both become one row per allocation, so one PO line can be
+split across several containers or parcels, and one shipment can carry several POs.
+
+- Ocean rows need a master BOL and container number and are tracked with
+  `terminal49`. Parcel rows need a carrier tracking number (and optional SSCC)
+  and are tracked with `aftership` or `dhl`. A mismatch rejects the manifest.
+- A submission is stored whole or not at all. Quantities must be positive
+  decimals; control characters, duplicate allocation IDs, unknown columns and
+  more than 5,000 rows are rejected.
+- Each submission carries an explicit `revision`. A later revision **replaces
+  the entire earlier manifest**; a row that disappears is never inferred to be
+  cancelled. Re-sending identical content is accepted as a no-op, different
+  content under an existing revision or an older revision is rejected (409), and
+  `status: "cancelled"` is explicit and final.
+- Manifests are scoped to the configured BC tenant, environment and company and
+  record the source type, submitter and receipt time. The raw file is not kept,
+  only a hash of its normalized content.
+
+Stored rows start as **unverified claims** from the submitter. Two further steps
+act on them, both approver-only and both read-only toward providers and BC:
+
+1. **Resolve** (`POST /api/shipment-manifests/{id}/resolve`) looks up each
+   distinct shipment key once (at most 50 per manifest) and records the outcome
+   per row; `GET /api/shipment-manifests/{id}/lines` shows it.
+   - `terminal49`: the master BOL is looked up with the exact-match shipment
+     number filter. Exactly one shipment must match the BOL **and** carrier
+     SCAC, and each row's container must be one of its containers.
+   - `aftership`: the tracking number is looked up and exactly one tracking
+     with the mapped carrier slug must match. Carrier codes are never guessed:
+     set `SHIPMENT_CARRIER_SLUGS` to an explicit JSON mapping such as
+     `{"DHL": "dhl"}`; an unmapped code stays unresolved. This lookup follows
+     AfterShip's documented list filters and is not yet verified on real data.
+   - `dhl`: the tracking number is its own reference (the tracking adapter
+     checks the response identity when data is read).
+   - Outcomes are `resolved`, `unresolved` (`not_found`, `carrier_mismatch`,
+     `carrier_unmapped`, `container_not_on_shipment`), `ambiguous`
+     (`multiple_matches`) or `error` (credentials, provider or network
+     failures). Only the latest active revision can be resolved. Registering
+     shipments with a provider is not done here.
+2. **Validate** (`POST /api/shipment-manifests/validate`) re-checks every row of
+   every current manifest against the latest **saved** BC snapshot (no BC call
+   is made; load one first). A row becomes `verified` only if all of these hold:
+   - its shipment is resolved, and the resolution is fresh;
+   - the BC snapshot is fresh;
+   - the PO number and line number match exactly one snapshot line (the API
+     line's `sequence`);
+   - the item number matches and the unit matches. Units are compared as codes;
+     use `ALLOCATION_UOM_ALIASES` (for example `{"PCS": "STK"}`) for explicit
+     equivalences. No quantity is ever converted. Supplier GTINs are stored but
+     not yet compared;
+   - the sum of allocated quantities for that PO line across **all** current
+     manifests does not exceed its ordered quantity, and the line is not
+     already fully received.
+
+   Freshness is `ALLOCATION_MAX_AGE_HOURS` (default 24, 1-168). Every other row
+   stays `unverified` with reason codes such as `shipment_unresolved`,
+   `po_line_not_found`, `item_mismatch`, `unit_mismatch`, `over_allocated`,
+   `line_fully_received`, `resolution_stale`, `manifest_not_current` and
+   `revalidation_required`. Submitting a newer revision or a cancellation
+   demotes the older rows immediately, and re-resolving a manifest resets its
+   rows until they are validated again.
+
+"Verified" means the declaration is consistent with BC and matches exactly one
+tracked shipment. It does **not** mean the goods were physically loaded, and it
+is a snapshot in time: run validation again after new BC data, resolutions or
+manifests. Nothing yet uses verified rows to produce PO advisories, and the
+earlier `shipment_allocation_candidates` table is not populated by this flow.
+
 #### Live provider check
 
 `python -m agents.external_context.live_check weather|trends ...` and
