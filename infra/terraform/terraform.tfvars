@@ -33,3 +33,4 @@ bc_reader = {
 }
 replenishment_schedule_enabled         = true
 sandbox_replenishment_dispatch_enabled = true
+bc_webhook_client_state_secret_name    = "bc-webhook-client-state"
