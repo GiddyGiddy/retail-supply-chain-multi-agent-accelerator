@@ -15,7 +15,7 @@ InventarMind is deployed to Azure (resource group `rg-inventarmind`, Sweden Cent
 | Events | Event Hubs Kafka endpoint, Entra-only (SASL OAUTHBEARER via managed identity) |
 | Secrets | Key Vault (`database-url`, `openai-api-key`), read by managed identity |
 | CI/CD | GitHub Actions with OIDC builds images, pushes to ACR, updates the Container Apps |
-| ERP | Business Central sandbox draft PO testing enabled; standard dispatch disabled |
+| ERP | Business Central sandbox: live reads, replenishment every 6 hours and approved draft POs; standard dispatch disabled |
 
 ## Solution Architecture
 
@@ -478,7 +478,8 @@ then shows **Send draft to Business Central sandbox**. The result is a Draft
 order, never released or posted. Proposals older than your last BC changes are
 not recalculated, so check the quantity before sending.
 
-Set `SANDBOX_PROPOSALS_ENABLED=true` to offer a fixed test proposal. This deployment enables sandbox testing and keeps standard
+Set `SANDBOX_PROPOSALS_ENABLED=true` to offer a fixed test proposal for vendor `V00010` and item `1000`; it only works in a company that has them.
+This deployment has it off, sends approved replenishment proposals to the sandbox, and keeps standard
 dispatch disabled. Enabling flags permits eligible approvers to dispatch;
 it does not send an order. Review the full Terraform plan and obtain business
 approval before changing these settings.
@@ -559,6 +560,13 @@ docs/                      Solution architecture diagram
    ```
 
    State is local and contains the database password; it is gitignored. Consider a remote backend.
+
+   For live Business Central, store the purchasing, reader and verifier client
+   secrets in Key Vault, then set `bc_sandbox_verifier`, `bc_reader`,
+   `replenishment_schedule_enabled` and
+   `sandbox_replenishment_dispatch_enabled`. Shipment tracking
+   (`EXTERNAL_CONTEXT_ENABLED` and carrier keys) is not configured by Terraform,
+   so delay impact has no carrier dates in Azure.
 2. **GitHub Actions**: the deploy identity uses OIDC federation. Set the secrets `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` and the variables listed in `.github/workflows/deploy.yml`. Pushes to `main` build and roll out new images only; Terraform changes are applied manually.
 3. **Custom domain** (frontend only): at the DNS host add `CNAME inventarmind` -> the web Container App FQDN and `TXT asuid.inventarmind` -> the environment verification ID, then run `az containerapp hostname add` and `az containerapp hostname bind` for a managed certificate. Add the new origin to `CORS_ORIGINS` and the SPA redirect URIs in Entra.
 ## Development checks

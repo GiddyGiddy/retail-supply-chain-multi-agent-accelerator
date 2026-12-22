@@ -119,6 +119,35 @@ variable "bc_sandbox_verifier" {
   }
 }
 
+variable "bc_reader" {
+  description = "Optional read-only Business Central identity. Needs bc_sandbox_verifier; the secret must already exist in this deployment's Key Vault."
+  type = object({
+    client_id   = string
+    secret_name = string
+  })
+  default = null
+
+  validation {
+    condition = var.bc_reader == null ? true : (
+      can(regex("^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$", var.bc_reader.client_id)) &&
+      can(regex("^[a-zA-Z0-9-]{1,127}$", var.bc_reader.secret_name))
+    )
+    error_message = "Provide the reader's client ID and the Key Vault secret name."
+  }
+}
+
+variable "replenishment_schedule_enabled" {
+  description = "Sync Business Central and propose orders on a schedule. Proposals still need approval."
+  type        = bool
+  default     = false
+}
+
+variable "sandbox_replenishment_dispatch_enabled" {
+  description = "Allow approved replenishment proposals to be sent to the pinned sandbox as Draft purchase orders."
+  type        = bool
+  default     = false
+}
+
 variable "api_image" {
   description = "Initial API image. CI/CD replaces it after the first deployment."
   type        = string

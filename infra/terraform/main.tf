@@ -248,6 +248,15 @@ resource "azurerm_container_app" "api" {
     }
   }
 
+  dynamic "secret" {
+    for_each = var.bc_reader == null ? [] : [var.bc_reader]
+    content {
+      name                = "bc-reader-secret"
+      key_vault_secret_id = "${azurerm_key_vault.main.vault_uri}secrets/${secret.value.secret_name}"
+      identity            = azurerm_user_assigned_identity.api.id
+    }
+  }
+
   ingress {
     external_enabled = true
     target_port      = 8000
@@ -392,12 +401,46 @@ resource "azurerm_container_app" "api" {
           secret_name = "bc-sandbox-verifier-secret"
         }
       }
+      dynamic "env" {
+        for_each = var.bc_reader == null ? {} : {
+          BC_READ_ENABLED         = "true"
+          BC_READ_CLIENT_ID       = var.bc_reader.client_id
+          BC_PLANNING_API_ENABLED = "true"
+        }
+        content {
+          name  = env.key
+          value = env.value
+        }
+      }
+      dynamic "env" {
+        for_each = var.bc_reader == null ? [] : [var.bc_reader]
+        content {
+          name        = "BC_READ_CLIENT_SECRET"
+          secret_name = "bc-reader-secret"
+        }
+      }
+      env {
+        name  = "REPLENISHMENT_ENABLED"
+        value = tostring(var.replenishment_schedule_enabled)
+      }
+      env {
+        name  = "BC_SANDBOX_REPLENISHMENT_DISPATCH_ENABLED"
+        value = tostring(var.sandbox_replenishment_dispatch_enabled)
+      }
     }
   }
 
   lifecycle {
     # CI/CD owns the running image after the first deployment.
     ignore_changes = [template[0].container[0].image, workload_profile_name]
+
+    precondition {
+      condition = var.bc_reader == null ? !var.replenishment_schedule_enabled : (
+        var.bc_sandbox_verifier != null &&
+        lower(var.bc_reader.client_id) != lower(try(var.bc_sandbox_verifier.purchasing_client_id, ""))
+      )
+      error_message = "The reader needs bc_sandbox_verifier and an app other than the purchasing one; the schedule needs the reader."
+    }
   }
 
   depends_on = [azurerm_role_assignment.api_acr_pull, azurerm_role_assignment.api_secrets_user, time_sleep.rbac_propagation]
