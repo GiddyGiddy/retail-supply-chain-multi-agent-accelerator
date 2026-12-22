@@ -19,6 +19,8 @@ from uuid import UUID
 
 import httpx
 
+from agents.external_context.http_settings import tls_verify
+
 API_HOST = "https://api.businesscentral.dynamics.com"
 TOKEN_URL = "https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token"
 SCOPE = f"{API_HOST}/.default"
@@ -107,7 +109,9 @@ class BusinessCentralClient:
     ) -> None:
         self.config = config or BusinessCentralConfig.from_env()
         self.config.validate()
-        self._http = httpx.Client(transport=transport, timeout=timeout, follow_redirects=False)
+        self._http = httpx.Client(
+            transport=transport, timeout=timeout, follow_redirects=False, verify=tls_verify(),
+        )
         self._sleep = sleep
         self._token: str | None = None
         self._token_expiry = 0.0
@@ -243,12 +247,16 @@ class BusinessCentralClient:
             raise BusinessCentralError("Draft is not the expected comment-only order; manual review required")
         line = payload["lines"][0]
         expected = money(line["quantity"]) * money(line["unit_price"])
-        self._request("POST", f"{path}/purchaseOrderLines", json={
+        line_body = {
             "lineType": "Item",
             "lineObjectNumber": _code(line["sku"], "item number"),
             "quantity": line["quantity"],
             "directUnitCost": line["unit_price"],
-        })
+        }
+        unit = line.get("unit_of_measure")
+        if unit:
+            line_body["unitOfMeasureCode"] = _unit_code(unit)
+        self._request("POST", f"{path}/purchaseOrderLines", json=line_body)
         final, rows = snapshot()
         comments = [x for x in rows if x.get("lineType") == "Comment"]
         items = [x for x in rows if x.get("lineType") == "Item"]
@@ -258,6 +266,7 @@ class BusinessCentralClient:
             or len(rows) != 2 or len(comments) != 1 or len(items) != 1
             or comments[0].get("description") != payload["po_reference"]
             or items[0].get("lineObjectNumber") != line["sku"]
+            or (unit and items[0].get("unitOfMeasureCode") != unit)
             or money(items[0].get("quantity")) != money(line["quantity"])
             or money(items[0].get("directUnitCost")) != money(line["unit_price"])
             or money(items[0].get("discountAmount")) != 0

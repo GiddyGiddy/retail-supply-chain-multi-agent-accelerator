@@ -1,8 +1,10 @@
 import json
+import ssl
 
 import httpx
 import pytest
 
+from agents.tools import business_central
 from agents.tools.business_central import (
     BusinessCentralClient,
     BusinessCentralConfig,
@@ -84,6 +86,20 @@ def test_creates_draft_po_with_header_comment_and_item_lines() -> None:
     assert bc.bodies[1] == {"lineType": "Comment", "description": PAYLOAD["po_reference"]}
     assert bc.bodies[2]["lineObjectNumber"] == "SKU-1" and bc.bodies[2]["locationCode"] == "DC1"
     assert not any(method == "DELETE" for method, _ in bc.calls)
+
+
+def test_write_client_uses_the_configured_certificate_store(monkeypatch) -> None:
+    context, captured, real_client = ssl.create_default_context(), {}, httpx.Client
+
+    def recording_client(**kwargs):
+        captured.update(kwargs)
+        return real_client(**kwargs)
+
+    monkeypatch.setattr(business_central, "tls_verify", lambda: context)
+    monkeypatch.setattr(business_central.httpx, "Client", recording_client)
+    BusinessCentralClient(_config()).close()
+
+    assert captured["verify"] is context
 
 
 def test_localised_unit_codes_are_sent_unchanged() -> None:

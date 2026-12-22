@@ -8,12 +8,17 @@ interface ApprovalTableProps {
   onRecover: (approval: Approval) => void;
   attemptedIds: ReadonlySet<string>;
   busyId: string | null;
+  replenishmentDispatch: boolean;
 }
 
-export function ApprovalTable({ approvals, onDecision, onDispatch, onReconcile, onRecover, attemptedIds, busyId }: ApprovalTableProps) {
+export function ApprovalTable({ approvals, onDecision, onDispatch, onReconcile, onRecover, attemptedIds, busyId, replenishmentDispatch }: ApprovalTableProps) {
   if (approvals.length === 0) {
     return <div className="empty-state">No proposals yet. Run the agent workflow to create one.</div>;
   }
+
+  // The fixed test, or a proposal from Business Central data when sending those is enabled.
+  const sendable = (approval: Approval) => approval.payload.sandbox_test === true ||
+    (replenishmentDispatch && typeof approval.payload.planning_snapshot_id === "string");
 
   return (
     <div className="table-wrap">
@@ -72,19 +77,21 @@ export function ApprovalTable({ approvals, onDecision, onDispatch, onReconcile, 
                     <button className="button button-small" disabled={busyId !== null} onClick={() => onDecision(approval, "approved")}>Approve</button>
                     <button className="button button-small button-muted" disabled={busyId !== null} onClick={() => onDecision(approval, "rejected")}>Reject</button>
                   </div>
-                ) : approval.status === "approved" && approval.payload.sandbox_test === true &&
+                ) : approval.status === "approved" && sendable(approval) &&
                   approval.dispatch?.status === "held" && !attemptedIds.has(approval.id) ? (
                     <button className="button button-small" disabled={busyId !== null} onClick={() => onDispatch(approval)}>
-                      Send test draft to Business Central
+                      {approval.payload.sandbox_test === true
+                        ? "Send test draft to Business Central"
+                        : "Send draft to Business Central sandbox"}
                     </button>
-                ) : approval.status === "approved" && approval.payload.sandbox_test === true &&
+                ) : approval.status === "approved" && sendable(approval) &&
                   approval.dispatch?.status === "needs_review" && approval.dispatch.attempt &&
                   approval.dispatch.attempt.outcome === "needs_review" &&
                   approval.dispatch.attempt.erp_order_id && !approval.dispatch.recovery ? (
                     <button className="button button-small button-muted" disabled={busyId !== null} onClick={() => onRecover(approval)}>
                       Complete existing sandbox draft
                     </button>
-                ) : approval.status === "approved" && approval.payload.sandbox_test === true &&
+                ) : approval.status === "approved" && sendable(approval) &&
                   approval.dispatch?.status === "needs_review" && approval.dispatch.attempt &&
                   approval.dispatch.attempt.outcome === "needs_review" &&
                   !approval.dispatch.attempt.erp_order_id && !approval.dispatch.attempt.erp_order_number ? (

@@ -1,11 +1,23 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { AccountInfo } from "@azure/msal-browser";
 import { apiRequest } from "../api";
 import { ApprovalTable } from "../components/ApprovalTable";
 import { useApprovals } from "../hooks/useApprovals";
-import type { Approval, PurchaseOrderDispatch } from "../types";
+import type { Approval, DispatchTarget, PurchaseOrderDispatch } from "../types";
 
 const attemptedKey = "inventarmind-sandbox-dispatch-attempts";
+
+function describeOrder(approval: Approval): string {
+  const payload = approval.payload;
+  if (payload.sandbox_test === true) {
+    return "Vendor V00010, item 1000, 10 units at EUR 5.00 each (EUR 50.00 before tax).";
+  }
+  const money = (value: unknown) => `${payload.cost_currency} ${Number(value).toFixed(2)}`;
+  return `Vendor ${payload.selected_vendor_id}, item ${payload.sku}, ${payload.reorder_quantity} ` +
+    `${payload.unit_of_measure ?? "units"} at ${money(payload.unit_cost)} each ` +
+    `(${money(payload.total_estimated_cost)} before tax).\n` +
+    `Calculated ${new Date(approval.created_at).toLocaleString()}; check Business Central has not changed since.`;
+}
 
 function readAttempts(): Set<string> {
   const raw = sessionStorage.getItem(attemptedKey);
@@ -34,6 +46,19 @@ export function ApprovalQueue({ account }: ApprovalQueueProps) {
     }
   });
   const dispatching = useRef(false);
+  const [target, setTarget] = useState<DispatchTarget | null>(null);
+  const sandboxName = target
+    ? `${target.environment}, company ID: ${target.company_id}`
+    : "the pinned Business Central sandbox";
+
+  useEffect(() => {
+    let active = true;
+    setTarget(null);
+    void apiRequest<DispatchTarget>("/api/sandbox/dispatch-target", account)
+      .then((result) => { if (active) setTarget(result); })
+      .catch(() => undefined);
+    return () => { active = false; };
+  }, [account]);
 
   async function decide(id: string, decision: "approved" | "rejected") {
     setBusyId(id);
@@ -55,9 +80,9 @@ export function ApprovalQueue({ account }: ApprovalQueueProps) {
   async function dispatch(approval: Approval) {
     if (dispatching.current || busyId !== null || attemptedIds.has(approval.id)) return;
     if (!window.confirm(
-      "Create a draft purchase order in the InventarMind Business Central sandbox?\n\n" +
-      "Company ID: 6ecc6e3d-f6bb-f111-85be-7c1e52401c43\n" +
-      "Vendor V00010, item 1000, 10 units at EUR 5.00 each (EUR 50.00 before tax).\n\n" +
+      "Create a draft purchase order in the Business Central sandbox?\n\n" +
+      `Sandbox: ${sandboxName}\n` +
+      `${describeOrder(approval)}\n\n` +
       "This creates a draft only; it will not release or post the order.",
     )) return;
     dispatching.current = true;
@@ -110,7 +135,7 @@ export function ApprovalQueue({ account }: ApprovalQueueProps) {
     if (!window.confirm(
       `Reference: ${approval.dispatch?.reference}\n` +
       `Attempt started: ${approval.dispatch?.attempt?.started_at}\n` +
-      "Sandbox: InventarMind, company ID: 6ecc6e3d-f6bb-f111-85be-7c1e52401c43.\n\n" +
+      `Sandbox: ${sandboxName}.\n\n` +
       "Have you independently confirmed that no purchase order or incomplete header exists in this company?\n\n" +
       "This records your findings and makes the handoff eligible for a separate dispatch. It does not send an order.",
     )) return;
@@ -146,8 +171,8 @@ export function ApprovalQueue({ account }: ApprovalQueueProps) {
     if (!window.confirm(
       `Complete existing sandbox draft ID ${attempt.erp_order_id}?\n` +
       `Reference: ${approval.dispatch?.reference}\n` +
-      "Company ID: 6ecc6e3d-f6bb-f111-85be-7c1e52401c43.\n" +
-      "Add item 1000, 10 units at EUR 5.00 (EUR 50.00 before tax). No order will be released or posted.\n\n" +
+      `Sandbox: ${sandboxName}.\n` +
+      `Add: ${describeOrder(approval)}\nNo order will be released or posted.\n\n` +
       "Confirm no one else is editing this draft or its lines during recovery. " +
       "The API cannot lock Business Central against other users. Only one recovery attempt is allowed; " +
       "an uncertain result requires manual review, not a retry.",
@@ -196,6 +221,7 @@ export function ApprovalQueue({ account }: ApprovalQueueProps) {
         {(error || loading) && <p className={error ? "error" : "muted"}>{error || "Loading approvals..."}</p>}
         {!loading && !error && (
           <ApprovalTable approvals={approvals} busyId={busyId} attemptedIds={attemptedIds}
+            replenishmentDispatch={target?.replenishment_dispatch === true}
             onDecision={(approval, decision) => void decide(approval.id, decision)}
             onDispatch={(approval) => void dispatch(approval)}
             onReconcile={(approval) => void reconcile(approval)}

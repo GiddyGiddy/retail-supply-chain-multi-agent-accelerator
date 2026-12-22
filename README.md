@@ -377,9 +377,8 @@ Set `REPLENISHMENT_ENABLED=true` to sync and evaluate every
 `REPLENISHMENT_INTERVAL_HOURS` (default 6, 1-24). It needs the read-only settings
 below and, like all reads here, works only against the pinned sandbox. A slot is
 attempted once; `GET /api/replenishment/status` and the dashboard show the last
-result. The schedule only creates proposals. Dispatching them is a standard
-dispatch, with the flags and pinned target described under
-[sandbox dispatch](#sandbox-dispatch-and-recovery).
+result. The schedule only creates proposals. See
+[sandbox dispatch](#sandbox-dispatch-and-recovery) for sending an approved one.
 
 ### Read-only sandbox purchase orders
 
@@ -465,7 +464,19 @@ Standard proposals are also refused unless `BC_PRODUCTION_TENANT_ID`,
 `BC_TENANT_ID`, `BC_ENVIRONMENT` and `BC_COMPANY_ID`. This is a configuration
 interlock; it does not confirm the environment type with Microsoft.
 `BC_ENVIRONMENT` has no default.
-The workflow uses demo data and is not suitable for real orders. 
+The **Run supervisor workflow** button uses demo data and its proposals are not
+suitable for real orders.
+
+**Replenishment proposals in the sandbox.** A proposal calculated from a snapshot
+of the pinned sandbox can only be sent to that sandbox, never through standard
+dispatch. It needs `BC_SANDBOX_DISPATCH_ENABLED=true` and
+`BC_SANDBOX_REPLENISHMENT_DISPATCH_ENABLED=true` (default false) besides the
+write and dispatch flags, sign-in, the purchasing identity and the verifier.
+`BC_LOCAL_CURRENCY` must match the company currency; a mismatch with the
+planning page's value is refused before anything is written. The approval queue
+then shows **Send draft to Business Central sandbox**. The result is a Draft
+order, never released or posted. Proposals older than your last BC changes are
+not recalculated, so check the quantity before sending.
 
 Set `SANDBOX_PROPOSALS_ENABLED=true` to offer a fixed test proposal. This deployment enables sandbox testing and keeps standard
 dispatch disabled. Enabling flags permits eligible approvers to dispatch;

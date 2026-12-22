@@ -38,6 +38,7 @@ class FakeBC:
         self.fail_post = False
         self.next_page = False
         self.item_changes = {}
+        self.extra_body = {}
         self.methods = []
 
     def __call__(self, request):
@@ -49,6 +50,7 @@ class FakeBC:
             assert request.url.path.endswith("/purchaseOrderLines")
             assert json.loads(request.read()) == {
                 "lineType": "Item", "lineObjectNumber": "1000", "quantity": 10, "directUnitCost": 5.0,
+                **self.extra_body,
             }
             if self.fail_post:
                 return httpx.Response(400, json={"error": {"code": "Test", "message": "failed"}})
@@ -82,6 +84,18 @@ def test_adapter_adds_only_one_line_to_known_draft_and_verifies_it():
     assert result["po_number"] == "106001"
     assert fake.posts == 1
     assert fake.methods == ["GET", "GET", "POST", "GET", "GET"]
+
+
+def test_adapter_adds_and_verifies_the_unit_when_completing_a_draft():
+    fake = FakeBC()
+    fake.extra_body = fake.item_changes = {"unitOfMeasureCode": "STÜCK"}
+    payload = {**PAYLOAD, "lines": [{**PAYLOAD["lines"][0], "unit_of_measure": "STÜCK"}]}
+    assert adapter(fake).complete_sandbox_draft(ORDER_ID, payload)["po_number"] == "106001"
+
+    wrong = FakeBC()
+    wrong.extra_body, wrong.item_changes = {"unitOfMeasureCode": "STÜCK"}, {"unitOfMeasureCode": "PAL"}
+    with pytest.raises(BusinessCentralError, match="does not match"):
+        adapter(wrong).complete_sandbox_draft(ORDER_ID, payload)
 
 
 @pytest.mark.parametrize("change", ["wrong_id", "vendor", "status", "currency", "missing_currency",

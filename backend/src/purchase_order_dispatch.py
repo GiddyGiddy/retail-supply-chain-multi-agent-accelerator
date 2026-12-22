@@ -14,16 +14,57 @@ from agents.guardrails.deterministic import requires_escalated_review
 from agents.tools.business_central import BusinessCentralClient, BusinessCentralConfig
 from src.config.settings import settings
 from src.models import (
-    Approval, PurchaseOrderDispatch, PurchaseOrderDispatchAttempt, PurchaseOrderDispatchReconciliation,
-    PurchaseOrderDraftRecovery,
+    Approval, BusinessCentralOrderSnapshot, PurchaseOrderDispatch, PurchaseOrderDispatchAttempt,
+    PurchaseOrderDispatchReconciliation, PurchaseOrderDraftRecovery,
 )
 from src.sandbox_target import (
     SandboxVerificationError,
     SandboxVerifierCredentials,
+    matches_sandbox_target,
     verify_sandbox_target,
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _enabled(name: str) -> bool:
+    return os.getenv(name, "false").strip().lower() in {"1", "true", "yes"}
+
+
+def live_sandbox_dispatch_enabled() -> bool:
+    """Whether approved replenishment proposals may be sent to the pinned sandbox."""
+    return all(_enabled(name) for name in (
+        "BC_DISPATCH_ENABLED", "BC_SANDBOX_DISPATCH_ENABLED", "BC_SANDBOX_REPLENISHMENT_DISPATCH_ENABLED",
+    ))
+
+
+def _sandbox_snapshot(db: Session, payload: dict[str, Any]) -> BusinessCentralOrderSnapshot | None:
+    """The snapshot a replenishment proposal was calculated from, if it came from the pinned sandbox."""
+    snapshot_id = payload.get("planning_snapshot_id")
+    snapshot = db.get(BusinessCentralOrderSnapshot, snapshot_id) if isinstance(snapshot_id, str) else None
+    if snapshot is None or not matches_sandbox_target(snapshot.tenant_id, snapshot.environment, snapshot.company_id):
+        return None
+    return snapshot
+
+
+def _sandbox_handoff(db: Session, approval: Approval, dispatch: PurchaseOrderDispatch) -> bool:
+    """A fixed sandbox test, or a proposal calculated from sandbox data."""
+    markers = {approval.payload.get("sandbox_test") is True, dispatch.approved_payload.get("sandbox_test") is True}
+    if markers == {True}:
+        return True
+    return markers == {False} and _sandbox_snapshot(db, dispatch.approved_payload) is not None
+
+
+def _check_local_currency(snapshot: BusinessCentralOrderSnapshot, config: BusinessCentralConfig) -> None:
+    """A wrong local currency would leave a half-built order behind, so stop before writing."""
+    rows = (snapshot.snapshot.get("demand") or {}).get("planning_rows") or []
+    company_currency = rows[0].get("local_currency") if rows else None
+    if company_currency and company_currency != config.local_currency:
+        raise HTTPException(
+            status_code=503,
+            detail=f"BC_LOCAL_CURRENCY is {config.local_currency} but the company uses {company_currency}; "
+                   "no order was sent",
+        )
 
 
 def recover_sandbox_draft(
@@ -31,9 +72,7 @@ def recover_sandbox_draft(
 ) -> PurchaseOrderDispatch:
     if not settings.auth_enabled:
         raise HTTPException(status_code=503, detail="Draft recovery requires authentication")
-    if any(os.getenv(flag, "false").strip().lower() not in {"1", "true", "yes"} for flag in (
-        "BC_DISPATCH_ENABLED", "BC_SANDBOX_DISPATCH_ENABLED",
-    )):
+    if not all(_enabled(flag) for flag in ("BC_DISPATCH_ENABLED", "BC_SANDBOX_DISPATCH_ENABLED")):
         raise HTTPException(status_code=503, detail="Sandbox draft recovery is disabled")
     if attempt_started_at.utcoffset() is None:
         raise HTTPException(status_code=422, detail="Attempt timestamp must include a timezone")
@@ -47,8 +86,7 @@ def recover_sandbox_draft(
         actual_time = actual_time.astimezone(timezone.utc).replace(tzinfo=None)
     if (
         approval is None or approval.status != "approved"
-        or approval.payload.get("sandbox_test") is not True
-        or dispatch.approved_payload.get("sandbox_test") is not True
+        or not _sandbox_handoff(db, approval, dispatch)
         or dispatch.status != "needs_review"
         or attempt is None or attempt.outcome != "needs_review"
         or not attempt.erp_order_id or attempt.erp_order_id != order_id
@@ -56,6 +94,9 @@ def recover_sandbox_draft(
         or db.get(PurchaseOrderDraftRecovery, approval_id) is not None
     ):
         raise HTTPException(status_code=409, detail="Handoff is not eligible for draft recovery")
+    live = dispatch.approved_payload.get("sandbox_test") is not True
+    if live and not live_sandbox_dispatch_enabled():
+        raise HTTPException(status_code=503, detail="Sandbox draft recovery is disabled")
     payload = _validated_draft(dispatch)
     try:
         config = BusinessCentralConfig.from_env()
@@ -144,8 +185,7 @@ def reconcile_sandbox_order(
             actual_time = actual_time.astimezone(timezone.utc).replace(tzinfo=None)
     if (
         approval is None or approval.status != "approved"
-        or approval.payload.get("sandbox_test") is not True
-        or dispatch.approved_payload.get("sandbox_test") is not True
+        or not _sandbox_handoff(db, approval, dispatch)
         or dispatch.status != "needs_review"
         or attempt is None or attempt.outcome != "needs_review"
         or actual_time != expected_time
@@ -270,23 +310,31 @@ def dispatch_held_order(db: Session, approval_id: str, user_subject: str) -> Pur
     sandbox_test = dispatch.approved_payload.get("sandbox_test") is True
     if (approval.payload.get("sandbox_test") is True) != sandbox_test:
         raise HTTPException(status_code=422, detail="Sandbox test marker is inconsistent; no order was sent")
-    if not sandbox_test and os.getenv("BC_STANDARD_DISPATCH_ENABLED", "false").strip().lower() not in {
-        "1", "true", "yes",
-    }:
+    # Sandbox data may only produce sandbox orders, so these never take the standard path.
+    snapshot = None if sandbox_test else _sandbox_snapshot(db, dispatch.approved_payload)
+    standard = not sandbox_test and snapshot is None
+    if standard and not _enabled("BC_STANDARD_DISPATCH_ENABLED"):
         raise HTTPException(
             status_code=503,
             detail="Standard purchase order dispatch is disabled; no order was sent",
         )
-    if not sandbox_test and not _matches_production_target(config):
+    if standard and not _matches_production_target(config):
         raise HTTPException(
             status_code=503,
             detail="Business Central target does not match the pinned production target; no order was sent",
         )
     payload = _validated_draft(dispatch)
 
-    if sandbox_test:
-        if os.getenv("BC_SANDBOX_DISPATCH_ENABLED", "false").strip().lower() not in {"1", "true", "yes"}:
-            raise HTTPException(status_code=503, detail="Sandbox test dispatch is disabled; no order was sent")
+    if sandbox_test and not _enabled("BC_SANDBOX_DISPATCH_ENABLED"):
+        raise HTTPException(status_code=503, detail="Sandbox test dispatch is disabled; no order was sent")
+    if snapshot is not None:
+        if not live_sandbox_dispatch_enabled():
+            raise HTTPException(
+                status_code=503,
+                detail="Sending replenishment proposals to the sandbox is disabled; no order was sent",
+            )
+        _check_local_currency(snapshot, config)
+    if not standard:
         try:
             verify_sandbox_target(config, SandboxVerifierCredentials.from_env())
         except SandboxVerificationError as error:
