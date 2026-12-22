@@ -148,6 +148,17 @@ variable "sandbox_replenishment_dispatch_enabled" {
   default     = false
 }
 
+variable "bc_webhook_client_state_secret_name" {
+  description = "Set to enable Business Central change notifications: the name of an existing Key Vault secret holding a long random string."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.bc_webhook_client_state_secret_name == null ? true : can(regex("^[a-zA-Z0-9-]{1,127}$", var.bc_webhook_client_state_secret_name))
+    error_message = "The secret name must be a valid Key Vault secret name."
+  }
+}
+
 variable "api_image" {
   description = "Initial API image. CI/CD replaces it after the first deployment."
   type        = string

@@ -13,6 +13,7 @@ from datetime import date, datetime, timezone
 from typing import Any, Literal
 
 from pydantic import BaseModel, ValidationError
+from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -30,6 +31,8 @@ from src.planning import (
 logger = logging.getLogger(__name__)
 
 COMMAND = "Replenish planned items from the latest Business Central snapshot."
+# Each run reads Business Central and saves a snapshot, so a busy company must not cause one per change.
+TRIGGER_WINDOW_MINUTES = 1
 
 
 class ItemResult(BaseModel):
@@ -39,6 +42,7 @@ class ItemResult(BaseModel):
     message: str
     approval_id: str | None = None
     source: Literal["planning_file", "business_central"] = "planning_file"
+    attention: bool = False
 
 
 class ReplenishmentReport(BaseModel):
@@ -124,7 +128,31 @@ def _facts(item: PlanningItem, snapshot: OpenPurchaseOrders, today: date) -> Sup
     }
 
 
-def _propose(db: Session, sku: str, proposal: SupplyChainState) -> ItemResult:
+def _supersede(db: Session, existing: Approval, quantity: int) -> int | None:
+    """Withdraw a pending replenishment proposal that is now too small. Returns its quantity."""
+    previous = existing.payload.get("reorder_quantity")
+    if existing.status != "pending" or not existing.payload.get("planning_snapshot_id") or quantity <= previous:
+        return None
+    # Conditional, so a decision made at the same moment wins.
+    updated = db.execute(
+        update(Approval)
+        .where(Approval.id == existing.id, Approval.status == "pending")
+        .values(status="superseded")
+        .execution_options(synchronize_session=False)
+    )
+    return previous if updated.rowcount == 1 else None
+
+
+def _sent_before(approval: Approval, snapshot_fetched: datetime) -> bool:
+    """Whether the snapshot was read after this proposal's draft PO was created, so it already counts it."""
+    dispatch = approval.dispatch
+    if dispatch is None or dispatch.status != "created" or dispatch.attempt is None:
+        return False
+    started = dispatch.attempt.started_at
+    return (started if started.tzinfo else started.replace(tzinfo=timezone.utc)) < snapshot_fetched
+
+
+def _propose(db: Session, sku: str, proposal: SupplyChainState, snapshot_fetched: datetime) -> ItemResult:
     if proposal.get("status") == "needs_human_review":
         # Not saved: a scheduled run would otherwise add the same failure every time.
         return ItemResult(sku=sku, outcome="skipped", message=proposal["summary"])
@@ -133,27 +161,48 @@ def _propose(db: Session, sku: str, proposal: SupplyChainState) -> ItemResult:
     quantity = proposal["reorder_quantity"]
     lock_item_location(db, sku, "")
     existing = find_open_proposal(db, sku)
-    if existing is not None:
+    replaced = None if existing is None else _supersede(db, existing, quantity)
+    summary = proposal["summary"]
+    if replaced is not None:
+        summary = f"Replaces the pending proposal for {replaced} units, which no longer covers demand. {summary}"
+        proposal["replaces_approval_id"] = existing.id
+    elif existing is not None:
+        # The sent draft already counts as incoming, so anything still needed is not covered by it.
+        previous = existing.payload.get("reorder_quantity")
+        attention = True
+        if _sent_before(existing, snapshot_fetched):
+            message = (
+                f"The draft PO for {previous} units no longer covers demand: {quantity} more are needed. "
+                "No second proposal is made while it is open."
+            )
+        elif quantity > previous:
+            message = (
+                f"The open proposal for {previous} units ({existing.status}) is too small: {quantity} are needed. "
+                "No second proposal is made while it is open."
+            )
+        else:
+            attention = False
+            message = (
+                f"A proposal for {previous} units is open ({existing.status}); today's calculation gives {quantity}."
+            )
         result = ItemResult(
             sku=sku, outcome="already_open", quantity=quantity, approval_id=existing.id,
-            message=(
-                f"A {existing.status} proposal for {existing.payload.get('reorder_quantity')} units is open; "
-                f"today's calculation gives {quantity}."
-            ),
+            message=message, attention=attention,
         )
         db.rollback()
         return result
-    days = rejection_cooldown_days()
-    if recently_rejected(db, sku, days):
-        db.rollback()
-        return ItemResult(
-            sku=sku, outcome="recently_rejected", quantity=quantity,
-            message=f"A proposal was rejected within the last {days} days.",
-        )
-    approval = Approval(title=proposal["title"], summary=proposal["summary"], status="pending", payload=proposal)
+    else:
+        days = rejection_cooldown_days()
+        if recently_rejected(db, sku, days):
+            db.rollback()
+            return ItemResult(
+                sku=sku, outcome="recently_rejected", quantity=quantity,
+                message=f"A proposal was rejected within the last {days} days.",
+            )
+    approval = Approval(title=proposal["title"], summary=summary, status="pending", payload=proposal)
     db.add(approval)
     db.commit()
-    return ItemResult(sku=sku, outcome="proposed", quantity=quantity, approval_id=approval.id, message=proposal["summary"])
+    return ItemResult(sku=sku, outcome="proposed", quantity=quantity, approval_id=approval.id, message=summary)
 
 
 def evaluate(
@@ -199,7 +248,7 @@ def evaluate(
         proposal = run_supply_chain_workflow(COMMAND, external_context=context, inputs=facts)
         proposal["planning_snapshot_id"] = saved.id
         proposal["planning_source"] = source
-        results.append(_propose(db, item.sku, proposal).model_copy(update={"source": source}))
+        results.append(_propose(db, item.sku, proposal, fetched).model_copy(update={"source": source}))
     return ReplenishmentReport(status="ok", generated_at=now, snapshot_fetched_at=fetched, results=results)
 
 
@@ -219,27 +268,49 @@ def run_scheduled(
     session_factory: Callable[[], Session], run: Callable[[Session], ReplenishmentReport],
     *, now: datetime | None = None,
 ) -> None:
-    """Run once per time slot. The slot is reserved first so replicas and restarts do not repeat it."""
     now = now or datetime.now(timezone.utc)
     slot = f"{now.date().isoformat()}T{now.hour // interval_hours() * interval_hours():02d}"
+    _run_in_slot(session_factory, run, slot, now)
+
+
+def run_triggered(
+    session_factory: Callable[[], Session], run: Callable[[Session], ReplenishmentReport],
+    *, now: datetime | None = None,
+) -> bool:
+    """Run after a Business Central change, at most once per window. False means try again later."""
+    now = now or datetime.now(timezone.utc)
+    minute = now.minute // TRIGGER_WINDOW_MINUTES * TRIGGER_WINDOW_MINUTES
+    return _run_in_slot(session_factory, run, f"{now.date().isoformat()}T{now.hour:02d}:{minute:02d}", now)
+
+
+def run_trigger(slot: str) -> str:
+    return "bc_change" if ":" in slot else "schedule"
+
+
+def _run_in_slot(
+    session_factory: Callable[[], Session], run: Callable[[Session], ReplenishmentReport],
+    slot: str, now: datetime,
+) -> bool:
+    """Run once per time slot. The slot is reserved first so replicas and restarts do not repeat it."""
     with session_factory() as db:
         db.add(ReplenishmentRun(slot=slot, status="started", started_at=now))
         try:
             db.commit()
         except IntegrityError:
             db.rollback()
-            return
+            return False
         try:
             report = run(db)
             status, saved = "complete" if report.status == "ok" else "failed", report.model_dump(mode="json")
         except Exception as error:
-            logger.exception("Scheduled replenishment failed; it will not be retried in this slot")
+            logger.exception("Replenishment run failed; it will not be retried in this slot")
             db.rollback()
             reason = str(error) if isinstance(error, PlanningError) else getattr(error, "detail", "Run failed; check logs")
             status, saved = "failed", {"status": "unavailable", "reason": str(reason), "results": []}
         record = db.get(ReplenishmentRun, slot)
         record.status, record.report, record.finished_at = status, saved, datetime.now(timezone.utc)
         db.commit()
+        return True
 
 
 async def scheduler(run_once: Callable[[], None]) -> None:

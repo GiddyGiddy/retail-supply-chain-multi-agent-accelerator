@@ -33,3 +33,6 @@ postgres_admin_username = "supplyadmin"
 # }
 # replenishment_schedule_enabled         = false
 # sandbox_replenishment_dispatch_enabled = false
+# Re-read Business Central soon after it changes. Create the Key Vault secret
+# first, with a long random value.
+# bc_webhook_client_state_secret_name = "bc-webhook-client-state"

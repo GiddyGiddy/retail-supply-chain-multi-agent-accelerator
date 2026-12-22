@@ -42,7 +42,8 @@ Proposals wait in the approval queue; nothing is written to the ERP without huma
 
 A run with no deficit creates no approval. Only one proposal per SKU and warehouse
 can be open: pending, approved and still within its expected arrival date, or with
-an uncertain dispatch outcome. Reject a pending proposal to replace it. Failed runs
+an uncertain dispatch outcome. Replenishment replaces a pending proposal that has
+become too small; rejecting one instead pauses replenishment for that SKU. Failed runs
 held for review do not block new proposals. The **Run supervisor workflow** button
 still uses demo inputs; live data goes through
 [replenishment from Business Central](#replenishment-from-business-central).
@@ -50,7 +51,8 @@ still uses demo inputs; live data goes through
 ### Known gaps
 
 - Approving a vendor proposal records a held PO handoff; automatic dispatch is not enabled.
-- The Kafka consumer only logs events; inventory events do not yet feed the workflow.
+- Business Central change notifications are built but off until
+  [configured](#business-central-change-notifications).
 - Live OpenAI calls are untested; the planner is active only once `openai-api-key` exists in Key Vault.
 - Vendor email sending and acknowledgement checks are placeholders.
 - `infra/k8s` is an unused alternative to Container Apps.
@@ -370,7 +372,10 @@ item:
 An item is skipped, with a reason, if it is blocked or missing, uses a unit other
 than the base unit, or has an open purchase line without an expected receipt
 date. No new proposal is made while one is open for the SKU, or for
-`REPLENISHMENT_REJECTION_COOLDOWN_DAYS` (default 7) after one is rejected. An
+`REPLENISHMENT_REJECTION_COOLDOWN_DAYS` (default 7) after one is rejected. The
+exception: if the shortage grows beyond a **pending** replenishment proposal, it
+is marked `superseded` and replaced by a larger one. If an approved proposal or a
+sent draft PO no longer covers demand, the dashboard shows a warning instead. An
 abandoned draft purchase order still counts as incoming, so delete stale drafts.
 
 Set `REPLENISHMENT_ENABLED=true` to sync and evaluate every
@@ -379,6 +384,36 @@ below and, like all reads here, works only against the pinned sandbox. A slot is
 attempted once; `GET /api/replenishment/status` and the dashboard show the last
 result. The schedule only creates proposals. See
 [sandbox dispatch](#sandbox-dispatch-and-recovery) for sending an approved one.
+
+### Business Central change notifications
+
+Set `BC_WEBHOOKS_ENABLED=true` to evaluate soon after Business Central changes,
+instead of waiting for the schedule:
+
+1. The API subscribes to `items`, `itemLedgerEntries`, `salesOrders` and
+   `purchaseOrders` with the read identity, and renews each subscription before
+   its three-day expiry.
+2. Business Central calls `POST /api/bc-webhooks`. A notification is accepted
+   only with the configured client state, and publishes a small event to
+   `inventory-events`.
+3. The API consumes the event, waits 5 seconds for related changes, then runs
+   the same sync and evaluation as the schedule. All planned items are evaluated
+   from one complete snapshot.
+
+A notification only says that something changed; quantities are always read
+again. There is at most one change-triggered run per minute, and a failed run is
+not retried, so keep `REPLENISHMENT_ENABLED=true` as the safety net. Business
+Central itself sends notifications about 30 seconds after a change, so expect
+about a minute before a proposal appears, not seconds. A change that removes a
+shortage does not withdraw a proposal that is already pending. Each run saves a
+snapshot, and there is no cleanup job yet.
+
+`BC_WEBHOOK_URL` must be the public HTTPS address of the endpoint and
+`BC_WEBHOOK_CLIENT_STATE` a long random secret. A local app cannot receive
+notifications without a public tunnel. In Azure, store the secret in Key Vault
+and set `bc_webhook_client_state_secret_name`; Terraform sets the other two.
+Subscription failures appear in the API log as
+`Could not maintain Business Central webhook subscriptions`.
 
 ### Read-only sandbox purchase orders
 

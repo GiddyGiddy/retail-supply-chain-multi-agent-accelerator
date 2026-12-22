@@ -18,6 +18,14 @@ from agents.tools.business_central import API_HOST, SCOPE, TOKEN_URL
 
 MAX_PAGES = 100
 MAX_ORDERS = 1000
+PURCHASE_LINE_FIELDS = (
+    "id,documentId,sequence,lineType,lineObjectNumber,itemId,itemVariantId,locationId,"
+    "unitOfMeasureCode,quantity,receivedQuantity,expectedReceiptDate"
+)
+SALES_LINE_FIELDS = (
+    "documentId,sequence,lineType,lineObjectNumber,itemVariantId,locationId,"
+    "unitOfMeasureCode,quantity,shippedQuantity,shipmentDate"
+)
 
 
 class BusinessCentralReadError(RuntimeError):
@@ -251,10 +259,13 @@ class BusinessCentralReadClient:
             raise BusinessCentralReadError("Business Central read-only authentication returned an invalid token")
         return token
 
-    def _pages(self, path: str, token: str, *, fields: str, base: str | None = None) -> list[dict[str, Any]]:
+    def _pages(
+        self, path: str, token: str, *, fields: str, base: str | None = None, expand: str | None = None,
+    ) -> list[dict[str, Any]]:
         initial_url = f"{base or self.config.company_url}/{path}"
         expected = urlsplit(initial_url)
-        url = str(httpx.URL(initial_url).copy_add_param("$select", fields))
+        first = httpx.URL(initial_url).copy_add_param("$select", fields)
+        url = str(first.copy_add_param("$expand", expand) if expand else first)
         visited: set[str] = set()
         rows: list[dict[str, Any]] = []
         for _ in range(MAX_PAGES):
@@ -285,6 +296,16 @@ class BusinessCentralReadClient:
             if (parsed.scheme, parsed.netloc, parsed.path) != (expected.scheme, expected.netloc, expected.path) or parsed.fragment:
                 raise BusinessCentralReadError("Business Central returned an unsafe pagination link")
         raise BusinessCentralReadError("Business Central pagination limit reached; results are incomplete")
+
+    def _lines(self, raw: dict[str, Any], parent: str, order_id: UUID, token: str, fields: str) -> list[dict[str, Any]]:
+        """Lines arrive with their order; read them separately only if they are missing or paged."""
+        child = f"{parent.removesuffix('s')}Lines"
+        lines = raw.get(child)
+        if isinstance(lines, list) and f"{child}@odata.nextLink" not in raw:
+            if any(not isinstance(line, dict) for line in lines):
+                raise BusinessCentralReadError("Business Central returned an invalid collection row")
+            return lines
+        return self._pages(f"{parent}({order_id})/{child}", token, fields=fields)
 
     def _planned_rows(self, token: str) -> list[PlanningRowView]:
         """Items with a vendor and a reorder point or safety stock set in Business Central."""
@@ -317,27 +338,26 @@ class BusinessCentralReadClient:
             # Draft orders are not yet "open", but ignoring them would order the same goods twice.
             # The header flags fullyReceived and fullyShipped are not used: Business Central reports
             # them as true on unreleased orders that have nothing received or shipped.
-            for raw in self._pages("purchaseOrders", token, fields="id,number,status"):
+            for raw in self._pages(
+                "purchaseOrders", token, fields="id,number,status",
+                expand=f"purchaseOrderLines($select={PURCHASE_LINE_FIELDS})",
+            ):
                 order = _Order.model_validate(raw)
                 if order.status == "Open":
                     continue
                 unreleased_receipts.extend(
-                    line for line in self._item_lines(order.id, token)
+                    line for line in self._item_lines(raw, order.id, token)
                     if line.item_number in item_numbers and line.quantity > line.received_quantity
                 )
-            headers = self._pages("salesOrders", token, fields="id,number")
-            orders = [_SalesOrder.model_validate(raw) for raw in headers]
+            headers = self._pages(
+                "salesOrders", token, fields="id,number", expand=f"salesOrderLines($select={SALES_LINE_FIELDS})",
+            )
+            orders = [(_SalesOrder.model_validate(raw), raw) for raw in headers]
             if len(orders) > MAX_ORDERS:
                 raise BusinessCentralReadError("Business Central sales order limit reached; results are incomplete")
             sales_lines = []
-            for order in orders:
-                for raw in self._pages(
-                    f"salesOrders({order.id})/salesOrderLines", token,
-                    fields=(
-                        "documentId,sequence,lineType,lineObjectNumber,itemVariantId,locationId,"
-                        "unitOfMeasureCode,quantity,shippedQuantity,shipmentDate"
-                    ),
-                ):
+            for order, header in orders:
+                for raw in self._lines(header, "salesOrders", order.id, token, SALES_LINE_FIELDS):
                     if raw.get("lineType") != "Item" or raw.get("lineObjectNumber") not in item_numbers:
                         continue
                     line = _SalesLine.model_validate(raw)
@@ -362,6 +382,7 @@ class BusinessCentralReadClient:
         try:
             headers = self._pages(
                 "purchaseOrders", token, fields="id,number,status,lastModifiedDateTime",
+                expand=f"purchaseOrderLines($select={PURCHASE_LINE_FIELDS})",
             )
             if len(headers) > MAX_ORDERS:
                 raise BusinessCentralReadError("Business Central order limit reached; results are incomplete")
@@ -372,7 +393,7 @@ class BusinessCentralReadClient:
                 seen_orders.add(order.id)
                 if order.status != "Open":
                     continue
-                lines = self._item_lines(order.id, token)
+                lines = self._item_lines(raw, order.id, token)
                 if any(line.quantity > line.received_quantity for line in lines):
                     orders.append(PurchaseOrderView(
                         id=order.id, number=order.number, status=order.status,
@@ -386,16 +407,10 @@ class BusinessCentralReadClient:
             orders=orders,
         )
 
-    def _item_lines(self, order_id: UUID, token: str) -> list[PurchaseOrderLineView]:
+    def _item_lines(self, header: dict[str, Any], order_id: UUID, token: str) -> list[PurchaseOrderLineView]:
         lines = []
         seen_lines: set[UUID] = set()
-        for raw_line in self._pages(
-            f"purchaseOrders({order_id})/purchaseOrderLines", token,
-            fields=(
-                "id,documentId,sequence,lineType,lineObjectNumber,itemId,itemVariantId,locationId,"
-                "unitOfMeasureCode,quantity,receivedQuantity,expectedReceiptDate"
-            ),
-        ):
+        for raw_line in self._lines(header, "purchaseOrders", order_id, token, PURCHASE_LINE_FIELDS):
             if raw_line.get("lineType") != "Item":
                 if not isinstance(raw_line.get("lineType"), str):
                     raise BusinessCentralReadError("Business Central returned a line without a type")

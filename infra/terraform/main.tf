@@ -257,6 +257,15 @@ resource "azurerm_container_app" "api" {
     }
   }
 
+  dynamic "secret" {
+    for_each = var.bc_webhook_client_state_secret_name == null ? [] : [var.bc_webhook_client_state_secret_name]
+    content {
+      name                = "bc-webhook-client-state"
+      key_vault_secret_id = "${azurerm_key_vault.main.vault_uri}secrets/${secret.value}"
+      identity            = azurerm_user_assigned_identity.api.id
+    }
+  }
+
   ingress {
     external_enabled = true
     target_port      = 8000
@@ -427,6 +436,23 @@ resource "azurerm_container_app" "api" {
         name  = "BC_SANDBOX_REPLENISHMENT_DISPATCH_ENABLED"
         value = tostring(var.sandbox_replenishment_dispatch_enabled)
       }
+      dynamic "env" {
+        for_each = var.bc_webhook_client_state_secret_name == null ? {} : {
+          BC_WEBHOOKS_ENABLED = "true"
+          BC_WEBHOOK_URL      = "${local.api_url}/api/bc-webhooks"
+        }
+        content {
+          name  = env.key
+          value = env.value
+        }
+      }
+      dynamic "env" {
+        for_each = var.bc_webhook_client_state_secret_name == null ? [] : [var.bc_webhook_client_state_secret_name]
+        content {
+          name        = "BC_WEBHOOK_CLIENT_STATE"
+          secret_name = "bc-webhook-client-state"
+        }
+      }
     }
   }
 
@@ -440,6 +466,11 @@ resource "azurerm_container_app" "api" {
         lower(var.bc_reader.client_id) != lower(try(var.bc_sandbox_verifier.purchasing_client_id, ""))
       )
       error_message = "The reader needs bc_sandbox_verifier and an app other than the purchasing one; the schedule needs the reader."
+    }
+
+    precondition {
+      condition     = var.bc_webhook_client_state_secret_name == null || var.bc_reader != null
+      error_message = "Business Central webhooks need the reader."
     }
   }
 
