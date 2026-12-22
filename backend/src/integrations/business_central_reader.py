@@ -119,10 +119,64 @@ class PurchaseOrderView(BaseModel):
     lines: list[PurchaseOrderLineView]
 
 
+class _Item(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, allow_inf_nan=False)
+    number: str = Field(min_length=1)
+    inventory: Decimal
+    base_unit: str | None = Field(default=None, alias="baseUnitOfMeasureCode")
+
+
+class _SalesOrder(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+    id: UUID
+    number: str = Field(min_length=1)
+    fully_shipped: StrictBool = Field(alias="fullyShipped")
+
+
+class _SalesLine(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, allow_inf_nan=False)
+    document_id: UUID = Field(alias="documentId")
+    sequence: StrictInt = Field(gt=0)
+    item_number: str = Field(min_length=1, alias="lineObjectNumber")
+    item_variant_id: UUID | None = Field(default=None, alias="itemVariantId")
+    location_id: UUID | None = Field(default=None, alias="locationId")
+    unit_of_measure: str | None = Field(default=None, alias="unitOfMeasureCode")
+    quantity: Decimal
+    shipped_quantity: Decimal = Field(alias="shippedQuantity")
+    shipment_date: date | None = Field(default=None, alias="shipmentDate")
+
+
+class ItemStockView(BaseModel):
+    number: str
+    inventory: Decimal
+    base_unit: str | None
+
+
+class SalesLineView(BaseModel):
+    order_number: str
+    sequence: int
+    item_number: str
+    item_variant_id: UUID | None
+    location_id: UUID | None
+    unit_of_measure: str | None
+    quantity: Decimal
+    shipped_quantity: Decimal
+    shipment_date: date | None
+
+
+class DemandSnapshot(BaseModel):
+    """Company-wide stock and unshipped sales lines for the items on open purchase lines."""
+
+    items: list[ItemStockView]
+    sales_lines: list[SalesLineView]
+
+
 class OpenPurchaseOrders(BaseModel):
     company_id: UUID
     fetched_at: datetime
     orders: list[PurchaseOrderView]
+    demand: DemandSnapshot | None = None
+    demand_error: str | None = None
 
 
 class BusinessCentralReadClient:
@@ -199,6 +253,43 @@ class BusinessCentralReadClient:
             if (parsed.scheme, parsed.netloc, parsed.path) != (expected.scheme, expected.netloc, expected.path) or parsed.fragment:
                 raise BusinessCentralReadError("Business Central returned an unsafe pagination link")
         raise BusinessCentralReadError("Business Central pagination limit reached; results are incomplete")
+
+    def read_demand(self, item_numbers: set[str]) -> DemandSnapshot:
+        token = self._access_token()
+        try:
+            items = [
+                _Item.model_validate(raw)
+                for raw in self._pages("items", token, fields="number,inventory,baseUnitOfMeasureCode")
+                if raw.get("number") in item_numbers
+            ]
+            headers = self._pages("salesOrders", token, fields="id,number,fullyShipped")
+            orders = [_SalesOrder.model_validate(raw) for raw in headers]
+            unshipped = [order for order in orders if not order.fully_shipped]
+            if len(unshipped) > MAX_ORDERS:
+                raise BusinessCentralReadError("Business Central sales order limit reached; results are incomplete")
+            sales_lines = []
+            for order in unshipped:
+                for raw in self._pages(
+                    f"salesOrders({order.id})/salesOrderLines", token,
+                    fields=(
+                        "documentId,sequence,lineType,lineObjectNumber,itemVariantId,locationId,"
+                        "unitOfMeasureCode,quantity,shippedQuantity,shipmentDate"
+                    ),
+                ):
+                    if raw.get("lineType") != "Item" or raw.get("lineObjectNumber") not in item_numbers:
+                        continue
+                    line = _SalesLine.model_validate(raw)
+                    if line.document_id != order.id:
+                        raise BusinessCentralReadError("Business Central returned an ambiguous sales order line")
+                    if line.quantity > line.shipped_quantity:
+                        sales_lines.append(SalesLineView(
+                            order_number=order.number, **line.model_dump(exclude={"document_id"}),
+                        ))
+        except ValidationError as error:
+            raise BusinessCentralReadError("Business Central returned invalid stock or sales data") from error
+        return DemandSnapshot(
+            items=[ItemStockView(**item.model_dump()) for item in items], sales_lines=sales_lines,
+        )
 
     def list_open_item_orders(self) -> OpenPurchaseOrders:
         token = self._access_token()

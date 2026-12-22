@@ -1,0 +1,175 @@
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+import test_allocation_validation as allocation_tests
+from src.external_context import collection_scope
+from src.models import ExternalContextLiveRun
+from test_allocation_validation import FakeResolver, _snapshot, _store_snapshot, _submit, _validate
+
+api = allocation_tests.api
+TODAY = datetime.now(timezone.utc).date()
+AFTERSHIP = "0b02015fc7fd4f3c8d5490cece4d124d"
+
+
+def _day(offset: int) -> str:
+    return (TODAY + timedelta(days=offset)).isoformat()
+
+
+def _po(line_id, sequence, item, quantity, expected=10):
+    return {
+        "id": f"00000000-0000-4000-8000-0000000000{line_id}", "sequence": sequence, "item_number": item,
+        "item_id": None, "item_variant_id": None, "location_id": None, "unit_of_measure": "PCS",
+        "quantity": str(quantity), "received_quantity": "0",
+        "expected_receipt_date": None if expected is None else _day(expected), "etag": None,
+    }
+
+
+def _sale(order, item, quantity, due, shipped=0, unit="PCS"):
+    return {
+        "order_number": order, "sequence": 10000, "item_number": item, "item_variant_id": None,
+        "location_id": None, "unit_of_measure": unit, "quantity": str(quantity),
+        "shipped_quantity": str(shipped), "shipment_date": _day(due),
+    }
+
+
+def _bc(sales, stock=100, demand=True):
+    header = {"status": "Open", "last_modified": None}
+    orders = [
+        {**header, "id": "00000000-0000-4000-8000-000000000001", "number": "PO-2026-1042", "lines": [
+            _po("11", 10000, "SKU-4401", 600), _po("12", 20000, "SKU-4409", 150)]},
+        {**header, "id": "00000000-0000-4000-8000-000000000002", "number": "PO-2026-1045",
+         "lines": [_po("13", 10000, "SKU-9912", 50)]},
+    ]
+    items = [{"number": number, "inventory": str(stock), "base_unit": "PCS"}
+             for number in ("SKU-4401", "SKU-4409", "SKU-9912")]
+    return _snapshot(
+        orders=orders, fetched_at=datetime.now(timezone.utc).isoformat(),
+        demand={"items": items, "sales_lines": sales} if demand else None,
+    )
+
+
+def _track(sessions, *, ocean=None, parcel=None, fresh=True):
+    """Store one collection run; offsets are the carrier's arrival day relative to today."""
+    now = datetime.now(timezone.utc)
+    sources = []
+    for provider, reference, offset in (
+        ("terminal49", FakeResolver.reference, ocean), ("aftership", AFTERSHIP, parcel),
+    ):
+        if offset is None:
+            continue
+        sources.append({"source": provider, "status": "available", "observations": [{
+            "source": provider, "kind": "shipment_event", "shipment_provider": provider,
+            "shipment_reference": reference, "event_id": None, "event_type": "ETA",
+            "observed_at": now.isoformat(), "fetched_at": now.isoformat(),
+            "forecast_for": f"{_day(offset)}T12:00:00+00:00", "planned_at": None, "actual_at": None,
+            "delay_hours": None, "delay_status": "unavailable",
+            "expires_at": (now + timedelta(hours=6 if fresh else -1)).isoformat(), "confidence": None,
+        }]})
+    with sessions() as db:
+        db.add(ExternalContextLiveRun(slot=now.strftime("%H%M%S%f"), status="complete", snapshot={"sources": sources}))
+        db.commit()
+
+
+def _report(client):
+    response = client.get("/api/delay-impacts")
+    assert response.status_code == 200
+    return response.json()
+
+
+def _prepare(api, snapshot):
+    client, sessions = api
+    _store_snapshot(sessions, snapshot)
+    _submit(client)
+    _validate(client)
+    return client, sessions
+
+
+def test_only_the_shortfall_caused_by_the_delay_is_reported(api):
+    sales = [
+        _sale("SO-EARLY", "SKU-4401", 130, 5),   # 30 short even with an on-time receipt
+        _sale("SO-HIT", "SKU-4401", 200, 12),    # covered on time, short when the vessel is late
+        _sale("SO-LATER", "SKU-4401", 50, 30),   # after the revised arrival, so unaffected
+        _sale("SO-SHIPPED", "SKU-4401", 500, 12, shipped=500),
+    ]
+    client, sessions = _prepare(api, _bc(sales))
+    _track(sessions, ocean=20)
+
+    report = _report(client)
+
+    assert report["status"] == "ok" and report["inbound_buffer_days"] == 3
+    item = next(item for item in report["items"] if item["item_number"] == "SKU-4401")
+    assert item["at_risk"] is True
+    assert item["first_short_date"] == _day(12)
+    assert [(sale["order_number"], sale["short_quantity"]) for sale in item["affected_sales"]] == [("SO-HIT", "130")]
+    assert item["already_short_quantity"] == "30"
+    assert item["covered_again_on"] == _day(23)
+    assert sum(int(line["quantity"]) for line in item["late_lines"]) == 500
+    assert {(line["expected_date"], line["revised_date"]) for line in item["late_lines"]} == {(_day(10), _day(23))}
+
+
+def test_late_shipment_with_enough_stock_is_listed_but_not_at_risk(api):
+    client, sessions = _prepare(api, _bc([_sale("SO-1", "SKU-4409", 90, 12)]))
+    _track(sessions, ocean=20)
+
+    item = next(item for item in _report(client)["items"] if item["item_number"] == "SKU-4409")
+
+    assert item["at_risk"] is False and item["affected_sales"] == [] and item["late_lines"]
+
+
+def test_parcel_arrival_needs_no_port_buffer_and_on_time_shipments_are_silent(api):
+    client, sessions = _prepare(api, _bc([_sale("SO-1", "SKU-9912", 130, 11)]))
+    _track(sessions, ocean=7, parcel=11)
+
+    report = _report(client)
+
+    # Ocean arrives on day 10 after the buffer, exactly as BC expects; only the parcel is late.
+    assert [item["item_number"] for item in report["items"]] == ["SKU-9912"]
+    assert report["items"][0]["at_risk"] is False
+    assert report["items"][0]["late_lines"][0]["revised_date"] == _day(11)
+
+
+@pytest.mark.parametrize("fresh,expected", [(True, set()), (False, {"no_current_eta"})])
+def test_stale_tracking_is_reported_as_unassessed_not_as_safe(api, fresh, expected):
+    client, sessions = _prepare(api, _bc([]))
+    _track(sessions, ocean=20, parcel=20, fresh=fresh)
+
+    report = _report(client)
+
+    reasons = {line["reason"] for line in report["skipped"]}
+    assert reasons == expected | {"manifest_line_not_verified"}
+    assert bool(report["items"]) is fresh
+
+
+def test_mixed_units_and_outdated_validation_are_not_netted(api):
+    client, sessions = _prepare(api, _bc([_sale("SO-1", "SKU-4401", 5, 12, unit="BOX")]))
+    _track(sessions, ocean=20)
+    report = _report(client)
+    assert "SKU-4401" not in {item["item_number"] for item in report["items"]}
+    assert "unit_not_base_unit" in {line["reason"] for line in report["skipped"]}
+
+    _store_snapshot(sessions, _bc([]), age=timedelta(0))
+    report = _report(client)
+    assert report["items"] == []
+    assert "not_validated_against_latest_snapshot" in {line["reason"] for line in report["skipped"]}
+
+
+def test_missing_demand_or_snapshot_is_unavailable(api):
+    client, sessions = api
+    assert _report(client)["status"] == "unavailable"
+    _store_snapshot(sessions, _bc([], demand=False))
+    report = _report(client)
+    assert report["status"] == "unavailable" and "stock or sales" in report["reason"]
+
+
+def test_resolved_manifest_shipments_are_tracked_within_the_limit(api):
+    client, sessions = _prepare(api, _bc([]))
+    configured = {"shipments": [{"provider": "aftership", "reference": AFTERSHIP}]}
+    with sessions() as db:
+        assert collection_scope(db, configured)["shipments"] == [
+            {"provider": "aftership", "reference": AFTERSHIP},
+            {"provider": "terminal49", "reference": FakeResolver.reference},
+        ]
+        assert collection_scope(db, {})["shipments"]
+        full = {"shipments": [{"provider": "dhl", "reference": f"REF{n:05}"} for n in range(20)]}
+        assert collection_scope(db, full)["shipments"] == full["shipments"]

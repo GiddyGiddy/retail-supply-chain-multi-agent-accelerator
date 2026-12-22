@@ -17,6 +17,7 @@ interface OpenPurchaseOrders {
   company_id: string;
   fetched_at: string;
   orders: { id: string; number: string; status: string; lines: PurchaseOrderLine[] }[];
+  demand_error: string | null;
 }
 
 function displayId(value: string | null): string {
@@ -78,6 +79,9 @@ export function SandboxPurchaseOrders({ account }: { account: AccountInfo | null
       {data && (
         <>
           <p className="muted">Company {data.company_id} · retrieved {new Date(data.fetched_at).toLocaleString()}</p>
+          {data.demand_error && (
+            <p className="error" role="status">Stock and sales were not read, so delay impact is unavailable: {data.demand_error}</p>
+          )}
           {data.orders.length === 0 ? (
             <p className="muted">No open, not fully received orders with item lines were returned.</p>
           ) : (

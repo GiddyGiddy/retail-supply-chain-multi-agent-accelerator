@@ -8,7 +8,7 @@ from typing import Any
 
 from pydantic import ValidationError
 from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from agents.external_context.client import collect
@@ -19,6 +19,7 @@ from agents.external_context.shipment_mapping import (
 )
 from agents.external_context.shipment_providers import SHIPMENT_PROVIDERS
 from src.database import SessionLocal
+from src.manifests import ManifestConfigError, current_manifests, manifest_scope_from_env
 from src.models import ExternalContextLiveRun, ExternalContextReport, ExternalContextRun
 
 logger = logging.getLogger(__name__)
@@ -192,16 +193,61 @@ async def collect_live(scope: dict[str, Any]) -> None:
     await _collect_once(ExternalContextLiveRun, "slot", _live_slot(_utcnow()), scope, ("weather", "shipments"))
 
 
+MAX_TRACKED_SHIPMENTS = 20
+
+
+def manifest_shipments(db: Session) -> list[dict[str, str]]:
+    """Resolved shipments of current manifests whose PO line has not already been received."""
+    try:
+        manifest_scope = manifest_scope_from_env()
+    except ManifestConfigError:
+        return []
+    found: list[dict[str, str]] = []
+    for manifest, _ in current_manifests(db, manifest_scope):
+        if manifest.status != "active":
+            continue
+        for line in manifest.lines:
+            done = {"line_fully_received", "po_line_not_found"} & set(line.validation_reasons or [])
+            if line.resolution_status != "resolved" or not line.shipment_reference or done:
+                continue
+            target = {"provider": line.tracker_provider, "reference": line.shipment_reference}
+            if target not in found:
+                found.append(target)
+    return found
+
+
+def collection_scope(db: Session, configured: dict[str, Any]) -> dict[str, Any]:
+    """Add manifest shipments to the configured scope, within the provider-call limit."""
+    shipments = list(configured.get("shipments", []))
+    extra = [target for target in manifest_shipments(db) if target not in shipments]
+    room = MAX_TRACKED_SHIPMENTS - len(shipments)
+    if len(extra) > room:
+        logger.warning(
+            "%d manifest shipments are not tracked; the limit is %d", len(extra) - room, MAX_TRACKED_SHIPMENTS,
+        )
+    shipments += extra[:room]
+    return {**configured, "shipments": shipments} if shipments else dict(configured)
+
+
 async def scheduler() -> None:
     if os.getenv("EXTERNAL_CONTEXT_ENABLED", "").lower() != "true":
         return
     raw_scope = os.getenv("EXTERNAL_CONTEXT_SCOPE", "")
-    try:
-        scope = parse_scope(raw_scope)
-    except (ValueError, ValidationError):
-        logger.error("External context enabled but scope is not configured or invalid; collection disabled")
-        return
+    configured: dict[str, Any] = {}
+    if raw_scope:
+        try:
+            configured = parse_scope(raw_scope)
+        except (ValueError, ValidationError):
+            logger.error("External context enabled but scope is invalid; collection disabled")
+            return
     while True:
-        await collect_live(scope)
-        await collect_today(scope)
+        try:
+            with SessionLocal() as db:
+                scope = collection_scope(db, configured)
+        except SQLAlchemyError:
+            logger.exception("Could not read manifest shipments; using the configured scope only")
+            scope = configured
+        if scope:
+            await collect_live(scope)
+            await collect_today(scope)
         await asyncio.sleep(600)
