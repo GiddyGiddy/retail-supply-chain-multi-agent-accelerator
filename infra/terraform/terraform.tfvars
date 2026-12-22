@@ -16,14 +16,20 @@ entra_api_client_id = "4ea32a70-966a-48bb-bc85-35b908e18a24"
 
 web_custom_domain = "inventarmind.giddyitsolutions.com"
 
-sandbox_proposals_enabled = true
+sandbox_proposals_enabled = false
 bc_purchasing_secret_name = "bc-purchasing-client-secret"
 bc_sandbox_verifier = {
-  tenant_id            = "8d132419-f288-4bcb-b3b9-42e1ffc6d824"
-  environment          = "InventarMind"
-  company_id           = "6ecc6e3d-f6bb-f111-85be-7c1e52401c43"
-  purchasing_client_id = "f704e9fb-c57c-455d-a4e0-fb17a61ffe55"
-  verifier_client_id   = "a254c52e-26b4-488e-bc55-35ee420f4c7e"
+  tenant_id            = "a06a9946-783a-4818-b772-9d85ac1827a9"
+  environment          = "InventarMind_BC"
+  company_id           = "72839efa-33d7-f111-9260-e4fade46006f"
+  purchasing_client_id = "2baca173-a519-43f7-b902-313d3568cf51"
+  verifier_client_id   = "0810c38e-0bbb-4e83-bc2c-ed98acda3370"
   secret_name          = "bc-sandbox-verifier-client-secret"
   local_currency       = "EUR"
 }
+bc_reader = {
+  client_id   = "38e65f65-7a98-49a9-b807-0860ad5974ba"
+  secret_name = "BC-READ-CLIENT-SECRET"
+}
+replenishment_schedule_enabled         = true
+sandbox_replenishment_dispatch_enabled = true

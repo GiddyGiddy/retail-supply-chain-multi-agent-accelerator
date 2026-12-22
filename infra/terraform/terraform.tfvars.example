@@ -24,3 +24,12 @@ postgres_admin_username = "supplyadmin"
 #   secret_name          = "bc-sandbox-verifier-client-secret"
 #   local_currency       = "EUR"
 # }
+
+# Live Business Central reads (needs bc_sandbox_verifier above and the
+# business-central-extension published for item planning values).
+# bc_reader = {
+#   client_id   = "<read-only app client id>"
+#   secret_name = "BC-READ-CLIENT-SECRET"
+# }
+# replenishment_schedule_enabled         = false
+# sandbox_replenishment_dispatch_enabled = false
