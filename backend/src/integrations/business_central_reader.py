@@ -84,7 +84,6 @@ class _Order(BaseModel):
     id: UUID
     number: str = Field(min_length=1)
     status: str
-    fully_received: StrictBool = Field(alias="fullyReceived")
     last_modified: datetime | None = Field(default=None, alias="lastModifiedDateTime")
     etag: str | None = Field(default=None, alias="@odata.etag")
 
@@ -141,7 +140,6 @@ class _SalesOrder(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
     id: UUID
     number: str = Field(min_length=1)
-    fully_shipped: StrictBool = Field(alias="fullyShipped")
 
 
 class _SalesLine(BaseModel):
@@ -317,20 +315,22 @@ class BusinessCentralReadClient:
             ]
             unreleased_receipts = []
             # Draft orders are not yet "open", but ignoring them would order the same goods twice.
-            for raw in self._pages("purchaseOrders", token, fields="id,number,status,fullyReceived"):
+            # The header flags fullyReceived and fullyShipped are not used: Business Central reports
+            # them as true on unreleased orders that have nothing received or shipped.
+            for raw in self._pages("purchaseOrders", token, fields="id,number,status"):
                 order = _Order.model_validate(raw)
-                if order.status == "Open" or order.fully_received:
+                if order.status == "Open":
                     continue
                 unreleased_receipts.extend(
-                    line for line in self._item_lines(order.id, token) if line.item_number in item_numbers
+                    line for line in self._item_lines(order.id, token)
+                    if line.item_number in item_numbers and line.quantity > line.received_quantity
                 )
-            headers = self._pages("salesOrders", token, fields="id,number,fullyShipped")
+            headers = self._pages("salesOrders", token, fields="id,number")
             orders = [_SalesOrder.model_validate(raw) for raw in headers]
-            unshipped = [order for order in orders if not order.fully_shipped]
-            if len(unshipped) > MAX_ORDERS:
+            if len(orders) > MAX_ORDERS:
                 raise BusinessCentralReadError("Business Central sales order limit reached; results are incomplete")
             sales_lines = []
-            for order in unshipped:
+            for order in orders:
                 for raw in self._pages(
                     f"salesOrders({order.id})/salesOrderLines", token,
                     fields=(
@@ -361,7 +361,7 @@ class BusinessCentralReadClient:
         seen_orders: set[UUID] = set()
         try:
             headers = self._pages(
-                "purchaseOrders", token, fields="id,number,status,fullyReceived,lastModifiedDateTime",
+                "purchaseOrders", token, fields="id,number,status,lastModifiedDateTime",
             )
             if len(headers) > MAX_ORDERS:
                 raise BusinessCentralReadError("Business Central order limit reached; results are incomplete")
@@ -370,10 +370,10 @@ class BusinessCentralReadClient:
                 if order.id in seen_orders:
                     raise BusinessCentralReadError("Business Central returned a duplicate purchase order")
                 seen_orders.add(order.id)
-                if order.status != "Open" or order.fully_received:
+                if order.status != "Open":
                     continue
                 lines = self._item_lines(order.id, token)
-                if lines:
+                if any(line.quantity > line.received_quantity for line in lines):
                     orders.append(PurchaseOrderView(
                         id=order.id, number=order.number, status=order.status,
                         last_modified=order.last_modified, etag=order.etag, lines=lines,

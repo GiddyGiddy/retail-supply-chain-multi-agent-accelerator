@@ -86,6 +86,13 @@ def test_creates_draft_po_with_header_comment_and_item_lines() -> None:
     assert not any(method == "DELETE" for method, _ in bc.calls)
 
 
+def test_localised_unit_codes_are_sent_unchanged() -> None:
+    bc = FakeBC()
+    line = {**PAYLOAD["lines"][0], "unit_of_measure": "STÜCK"}
+    _client(bc).create_draft_purchase_order({**PAYLOAD, "lines": [line]})
+    assert bc.bodies[2]["unitOfMeasureCode"] == "STÜCK"
+
+
 @pytest.mark.parametrize("currency", ["USD", None])
 def test_currency_mismatch_or_missing_currency_stops_before_lines(currency) -> None:
     bc = FakeBC(currency=currency)

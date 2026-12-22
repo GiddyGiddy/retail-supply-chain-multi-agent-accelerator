@@ -69,13 +69,16 @@ def test_paginated_orders_and_lines_preserve_partial_receipts_without_writes(mon
         assert request.headers["Authorization"] == "Bearer reader-token"
         if request.url.path.endswith("/purchaseOrders"):
             if request.url.params.get("page") == "2":
-                return httpx.Response(200, json={"value": [
-                    _order("88888888-8888-8888-8888-888888888888", fully_received=True),
-                ]})
+                return httpx.Response(200, json={"value": [_order("88888888-8888-8888-8888-888888888888")]})
             return httpx.Response(200, json={
-                "value": [_order(), _order("99999999-9999-9999-9999-999999999999", status="Draft")],
+                # The header flag is unreliable, so lines with an open quantity are kept regardless.
+                "value": [_order(fully_received=True), _order("99999999-9999-9999-9999-999999999999", status="Draft")],
                 "@odata.nextLink": str(request.url.copy_add_param("page", "2")),
             })
+        if "88888888" in request.url.path:
+            return httpx.Response(200, json={"value": [
+                _line(documentId="88888888-8888-8888-8888-888888888888", quantity="5", receivedQuantity="5"),
+            ]})
         if request.url.path.endswith("/purchaseOrderLines"):
             if request.url.params.get("page") == "2":
                 return httpx.Response(200, json={"value": [_line(LINE2, lineObjectNumber="SKU-2")]})
@@ -96,7 +99,7 @@ def test_paginated_orders_and_lines_preserve_partial_receipts_without_writes(mon
     assert first.quantity == Decimal("10.5") and first.received_quantity == Decimal("4.25")
     assert str(first.location_id) == LOCATION and first.expected_receipt_date == date(2026, 2, 1)
     assert first.etag == 'W/"1"'
-    assert [call.method for call in calls] == ["POST", "GET", "GET", "GET", "GET"]
+    assert [call.method for call in calls] == ["POST", "GET", "GET", "GET", "GET", "GET"]
     assert calls[0].url.host == "login.microsoftonline.com"
     assert "buyFromAddressLine1" not in calls[1].url.params["$select"]
 
@@ -369,16 +372,17 @@ def test_demand_read_keeps_only_unshipped_lines_for_open_po_items(monkeypatch):
                 {"number": "OTHER", "inventory": 1},
             ]})
         if request.url.path.endswith("/purchaseOrders"):
+            # As in a real sandbox, unreleased orders claim to be fully received or shipped.
             return httpx.Response(200, json={"value": [
-                _order(status="Draft"), _order(LINE1, status="Open"), _order(LINE2, "Draft", fully_received=True),
+                _order(status="Draft", fully_received=True), _order(LINE1, status="Open"),
             ]})
         if request.url.path.endswith(f"/purchaseOrders({PO})/purchaseOrderLines"):
-            return httpx.Response(200, json={"value": [_line(), _line(LINE2, lineObjectNumber="OTHER")]})
-        if request.url.path.endswith("/salesOrders"):
             return httpx.Response(200, json={"value": [
-                {"id": PO, "number": "SO-1", "fullyShipped": False},
-                {"id": LINE2, "number": "SO-2", "fullyShipped": True},
+                _line(), _line(LINE2, lineObjectNumber="OTHER"),
+                _line(LOCATION, quantity="5", receivedQuantity="5"),
             ]})
+        if request.url.path.endswith("/salesOrders"):
+            return httpx.Response(200, json={"value": [{"id": PO, "number": "SO-1", "fullyShipped": True}]})
         assert request.url.path.endswith(f"/salesOrders({PO})/salesOrderLines")
         return httpx.Response(200, json={"value": [
             sale("SKU-1", 10, 4), sale("SKU-1", 3, 3), sale("OTHER", 5, 0), {"lineType": "Comment"},

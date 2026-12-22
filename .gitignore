@@ -15,3 +15,6 @@ frontend/playwright-report/
 crash.log
 # Real vendors and prices stay out of the repository.
 planning.json
+# Downloaded Business Central symbols and built extension packages.
+.alpackages/
+*.app

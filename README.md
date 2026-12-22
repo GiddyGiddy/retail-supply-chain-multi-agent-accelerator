@@ -196,10 +196,11 @@ set `IM Planning Read`) used by
 [replenishment](#replenishment-from-business-central).
 
 The AL compiles against the BC 29.0 symbols with `CodeCop` and
-`PerTenantExtensionCop`; it has **not been published or run**. Replace the
-placeholder publisher, and verify the target sandbox supports the specified
-versions and that the ID range is free. The app ID is part of the extension's
-identity; do not change it after deployment without planning a data migration.
+`PerTenantExtensionCop`, and has been published to the project sandbox, where the
+planning page was read successfully. The ASN allocation table and page are not
+used yet. The app ID is part of the extension's identity; do not change it after
+deployment without planning a data migration. Open `business-central-extension/`
+as its own VS Code folder to publish it.
 
 ### Shipment manifests (allocation claims)
 
@@ -408,9 +409,11 @@ permissions do not grant them. An environment name alone does not prove a
 sandbox. This implementation cannot read another target without changing the
 approved sandbox verification policy.
 
-The result contains item lines from API orders with status `Open` and
-`fullyReceived=false`, including fully received lines on partially received
-orders. It shows ordered and received quantities separately without deriving
+The result contains item lines from API orders with status `Open` that still have
+a line with less received than ordered, including the fully received lines of
+those orders. The API's `fullyReceived` and `fullyShipped` header flags are not
+used: they were observed as true on unreleased orders with nothing received or
+shipped. It shows ordered and received quantities separately without deriving
 outstanding quantities. Location and variant IDs may be unset. The reader
 follows BC pagination, rejects unsafe or repeated links, and fails rather than
 returning a partial result if a page or validation fails. Reads span multiple
