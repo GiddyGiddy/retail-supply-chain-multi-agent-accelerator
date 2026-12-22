@@ -52,6 +52,7 @@ from src.replenishment import (
     ReplenishmentReport, evaluate, interval_hours, planned_skus, run_scheduled, run_trigger, run_triggered,
     schedule_enabled, scheduler as replenishment_scheduler,
 )
+from src.retention import purge_expired
 from src.sandbox_proposal import build_sandbox_proposal, sandbox_proposals_enabled
 from src.sandbox_target import (
     EXPECTED_COMPANY_ID, EXPECTED_ENVIRONMENT, SandboxVerificationError, SandboxVerifierCredentials,
@@ -247,6 +248,12 @@ def _sync_snapshot(db: Session) -> SyncedPurchaseOrders:
     except (ManifestConfigError, SQLAlchemyError):
         db.rollback()
         logger.error("Could not revalidate shipment manifests against the new snapshot")
+    # Every new snapshot can make older ones removable; after revalidation, so references are current.
+    try:
+        purge_expired(db)
+    except SQLAlchemyError:
+        db.rollback()
+        logger.error("Could not delete expired snapshots")
     return response
 
 

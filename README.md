@@ -51,8 +51,6 @@ still uses demo inputs; live data goes through
 ### Known gaps
 
 - Approving a vendor proposal records a held PO handoff; automatic dispatch is not enabled.
-- Database snapshots are never cleaned up, and change notifications add one per
-  triggered run.
 - Live OpenAI calls are untested; the planner is active only once `openai-api-key` exists in Key Vault.
 - Vendor email sending and acknowledgement checks are placeholders.
 - `infra/k8s` is an unused alternative to Container Apps.
@@ -406,7 +404,7 @@ not retried, so keep `REPLENISHMENT_ENABLED=true` as the safety net. Business
 Central itself sends notifications about 30 seconds after a change, so expect
 about a minute before a proposal appears, not seconds. A change that removes a
 shortage does not withdraw a proposal that is already pending. Each run saves a
-snapshot, and there is no cleanup job yet.
+snapshot; see [snapshot retention](#snapshot-retention).
 
 `BC_WEBHOOK_URL` must be the public HTTPS address of the endpoint and
 `BC_WEBHOOK_CLIENT_STATE` a long random secret. A local app cannot receive
@@ -414,6 +412,15 @@ notifications without a public tunnel. In Azure, store the secret in Key Vault
 and set `bc_webhook_client_state_secret_name`; Terraform sets the other two.
 Subscription failures appear in the API log as
 `Could not maintain Business Central webhook subscriptions`.
+
+### Snapshot retention
+
+After each saved snapshot, those older than `SNAPSHOT_RETENTION_DAYS` (default
+7, 1-365, and never less than `ALLOCATION_MAX_AGE_HOURS`) are deleted, along
+with replenishment run records of that age. These are always kept: the newest
+snapshot per company, snapshots that manifest lines were verified against, those
+behind pending or approved proposals, and the last run record. Deletion is
+permanent; restoring needs a database backup.
 
 ### Read-only sandbox purchase orders
 
