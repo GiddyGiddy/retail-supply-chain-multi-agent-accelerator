@@ -40,13 +40,18 @@ from src.models import (
 )
 from src.open_proposals import find_open_proposal, lock_item_location
 from src.planning import PlanningError, load_planning, planning_path
-from src.purchase_order_dispatch import dispatch_held_order, reconcile_sandbox_order, recover_sandbox_draft
+from src.purchase_order_dispatch import (
+    dispatch_held_order, live_sandbox_dispatch_enabled, reconcile_sandbox_order, recover_sandbox_draft,
+)
 from src.replenishment import (
     ReplenishmentReport, evaluate, interval_hours, planned_skus, run_scheduled, schedule_enabled,
     scheduler as replenishment_scheduler,
 )
 from src.sandbox_proposal import build_sandbox_proposal, sandbox_proposals_enabled
-from src.sandbox_target import SandboxVerificationError, SandboxVerifierCredentials, verify_sandbox_target
+from src.sandbox_target import (
+    EXPECTED_COMPANY_ID, EXPECTED_ENVIRONMENT, SandboxVerificationError, SandboxVerifierCredentials,
+    matches_sandbox_target, verify_sandbox_target,
+)
 from agents.tools.business_central import BusinessCentralConfig
 from src.schemas import (
     AgentInfo, AgentRunRequest, AgentRunResponse, ApprovalDecision, ApprovalResponse, ApprovedExternalReport,
@@ -567,6 +572,18 @@ def recover_approval(
 @app.get("/api/sandbox/proposals/status")
 def sandbox_proposal_status(_: Annotated[CurrentUser, Depends(get_current_user)]) -> dict[str, bool]:
     return {"enabled": sandbox_proposals_enabled()}
+
+
+@app.get("/api/sandbox/dispatch-target")
+def sandbox_dispatch_target(_: Annotated[CurrentUser, Depends(get_current_user)]) -> dict:
+    """The only sandbox the app may write to, and whether replenishment proposals can be sent there."""
+    config = BusinessCentralConfig.from_env()
+    return {
+        "environment": EXPECTED_ENVIRONMENT,
+        "company_id": EXPECTED_COMPANY_ID,
+        "replenishment_dispatch": live_sandbox_dispatch_enabled()
+        and matches_sandbox_target(config.tenant_id, config.environment, config.company_id),
+    }
 
 
 @app.post("/api/sandbox/verify-target")

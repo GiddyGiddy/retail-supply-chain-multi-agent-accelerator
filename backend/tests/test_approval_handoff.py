@@ -11,8 +11,13 @@ from src import purchase_order_dispatch
 from src.app import app, event_bus
 from src.auth import CurrentUser, require_approval_user
 from src.database import Base, get_db
-from src.models import Approval, PurchaseOrderDispatch, PurchaseOrderDispatchAttempt, PurchaseOrderDispatchReconciliation
-from src.sandbox_target import EXPECTED_TENANT_ID, verify_sandbox_target
+from src.models import (
+    Approval, BusinessCentralOrderSnapshot, PurchaseOrderDispatch, PurchaseOrderDispatchAttempt,
+    PurchaseOrderDispatchReconciliation,
+)
+from src.sandbox_target import (
+    EXPECTED_COMPANY_ID, EXPECTED_ENVIRONMENT, EXPECTED_TENANT_ID, verify_sandbox_target,
+)
 
 
 @pytest.fixture
@@ -517,6 +522,142 @@ def test_sandbox_dispatch_rejects_modified_test_facts_before_verification(api, m
         dispatch = db.get(PurchaseOrderDispatch, approval_id)
         assert dispatch.status == "held"
         assert dispatch.attempt is None
+
+
+def prepare_live(api, monkeypatch, *, company=EXPECTED_COMPANY_ID, local_currency="EUR"):
+    """An approved replenishment proposal calculated from a sandbox snapshot."""
+    client, sessions, _ = api
+    with sessions() as db:
+        snapshot = BusinessCentralOrderSnapshot(
+            tenant_id=EXPECTED_TENANT_ID, environment=EXPECTED_ENVIRONMENT, company_id=company,
+            fetched_at=datetime.now(timezone.utc), snapshot={"demand": {"planning_rows": [{"local_currency": "EUR"}]}},
+        )
+        db.add(snapshot)
+        db.flush()
+        db.add(Approval(id=LIVE_ID, title="Replenishment", summary="For review", status="pending", payload={
+            "sourcing_strategy": "VENDOR_PO", "planning_snapshot_id": snapshot.id, "sku": "1928-S",
+            "selected_vendor_id": "10000", "reorder_quantity": 96, "unit_cost": 43.1,
+            "total_estimated_cost": 4137.6, "cost_currency": "EUR",
+            "po_draft": {
+                "po_reference": "original", "vendor_id": "10000", "currency": "EUR",
+                "requested_delivery_date": "2027-01-05",
+                "lines": [{"sku": "1928-S", "quantity": 96, "unit_price": 43.1, "unit_of_measure": "STÜCK"}],
+            },
+        }))
+        db.commit()
+    assert client.post(f"/api/approvals/{LIVE_ID}/decision", json={"decision": "approved"}).status_code == 200
+    for flag in ("BC_DISPATCH_ENABLED", "BC_SANDBOX_DISPATCH_ENABLED", "BC_SANDBOX_REPLENISHMENT_DISPATCH_ENABLED"):
+        monkeypatch.setenv(flag, "true")
+    monkeypatch.setenv("BC_STANDARD_DISPATCH_ENABLED", "false")
+    monkeypatch.setattr(purchase_order_dispatch, "settings", SimpleNamespace(auth_enabled=True))
+    config = purchase_order_dispatch.BusinessCentralConfig(
+        tenant_id=EXPECTED_TENANT_ID, environment=EXPECTED_ENVIRONMENT, company_id=EXPECTED_COMPANY_ID,
+        client_id="11111111-1111-4111-8111-111111111111", client_secret="test-secret",
+        local_currency=local_currency, writes_enabled=True,
+    )
+    monkeypatch.setattr(purchase_order_dispatch.BusinessCentralConfig, "from_env", lambda: config)
+    return client, sessions
+
+
+LIVE_ID = "22222222-2222-4222-8222-222222222222"
+
+
+def forbid_client(monkeypatch):
+    monkeypatch.setattr(
+        purchase_order_dispatch, "BusinessCentralClient",
+        lambda *args: pytest.fail("Nothing may be written to Business Central"),
+    )
+
+
+def test_approved_replenishment_proposal_creates_a_sandbox_draft(api, monkeypatch):
+    client, _ = prepare_live(api, monkeypatch)
+    calls, sent = [], []
+
+    class FakeClient:
+        def __init__(self, config):
+            calls.append("client")
+
+        def create_draft_purchase_order(self, payload, *, on_order_created, reject_existing):
+            sent.append(payload)
+            on_order_created("new-order-id")
+            return {"erp_status": "Draft", "erp_po_id": "new-order-id", "po_number": "106040",
+                    "total_matches": True, "duplicate": False}
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(purchase_order_dispatch, "verify_sandbox_target", lambda *args: calls.append("verified"))
+    monkeypatch.setattr(purchase_order_dispatch, "BusinessCentralClient", FakeClient)
+    assert client.get("/api/sandbox/dispatch-target").json()["replenishment_dispatch"] is True
+
+    response = client.post(f"/api/approvals/{LIVE_ID}/dispatch")
+
+    assert response.status_code == 200 and response.json()["status"] == "created"
+    assert calls == ["verified", "client"]
+    assert sent[0]["po_reference"] == f"IM-{LIVE_ID}"
+    assert sent[0]["lines"][0]["unit_of_measure"] == "STÜCK"
+
+
+@pytest.mark.parametrize("problem,detail", [
+    ("flag", "is disabled"), ("currency", "BC_LOCAL_CURRENCY"), ("target", "verification failed"),
+])
+def test_replenishment_dispatch_refuses_before_writing(api, monkeypatch, problem, detail):
+    client, sessions = prepare_live(api, monkeypatch, local_currency="USD" if problem == "currency" else "EUR")
+    forbid_client(monkeypatch)
+    if problem == "flag":
+        monkeypatch.delenv("BC_SANDBOX_REPLENISHMENT_DISPATCH_ENABLED")
+        assert client.get("/api/sandbox/dispatch-target").json()["replenishment_dispatch"] is False
+
+    def reject(*args):
+        raise purchase_order_dispatch.SandboxVerificationError("not an active sandbox")
+
+    monkeypatch.setattr(purchase_order_dispatch, "verify_sandbox_target", reject)
+    response = client.post(f"/api/approvals/{LIVE_ID}/dispatch")
+
+    assert response.status_code == 503 and detail in response.json()["detail"]
+    with sessions() as db:
+        assert db.get(PurchaseOrderDispatch, LIVE_ID).status == "held"
+
+
+def test_sandbox_data_can_never_reach_a_production_target(api, monkeypatch):
+    client, sessions = prepare_live(api, monkeypatch)
+    forbid_client(monkeypatch)
+    monkeypatch.setenv("BC_STANDARD_DISPATCH_ENABLED", "true")
+    for name, value in PRODUCTION_TARGET.items():
+        monkeypatch.setenv(f"BC_PRODUCTION_{name.upper()}", value)
+    production = purchase_order_dispatch.BusinessCentralConfig(
+        client_id="11111111-1111-4111-8111-111111111111", client_secret="s", local_currency="EUR",
+        writes_enabled=True, **PRODUCTION_TARGET,
+    )
+    monkeypatch.setattr(purchase_order_dispatch.BusinessCentralConfig, "from_env", lambda: production)
+
+    assert client.post(f"/api/approvals/{LIVE_ID}/dispatch").status_code == 503
+    with sessions() as db:
+        assert db.get(PurchaseOrderDispatch, LIVE_ID).status == "held"
+
+
+def test_snapshot_from_another_company_is_not_treated_as_sandbox_data(api, monkeypatch):
+    client, _ = prepare_live(api, monkeypatch, company="99999999-9999-4999-8999-999999999999")
+    forbid_client(monkeypatch)
+
+    response = client.post(f"/api/approvals/{LIVE_ID}/dispatch")
+
+    assert response.status_code == 503 and "Standard purchase order dispatch is disabled" in response.json()["detail"]
+
+
+def test_uncertain_replenishment_dispatch_can_be_reconciled(api, monkeypatch):
+    client, sessions = prepare_live(api, monkeypatch)
+    started = datetime(2026, 11, 12, 20, 0, 22, tzinfo=timezone.utc)
+    with sessions() as db:
+        db.get(PurchaseOrderDispatch, LIVE_ID).status = "needs_review"
+        db.add(PurchaseOrderDispatchAttempt(
+            approval_id=LIVE_ID, started_by="a", outcome="needs_review", started_at=started,
+        ))
+        db.commit()
+
+    response = client.post(f"/api/approvals/{LIVE_ID}/reconcile-no-order", json=RECONCILIATION)
+
+    assert response.status_code == 200 and response.json()["status"] == "held"
 
 
 def prepare_dispatch(api, monkeypatch, currency="USD"):

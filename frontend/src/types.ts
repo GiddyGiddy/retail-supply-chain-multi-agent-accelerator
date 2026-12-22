@@ -11,6 +11,12 @@ export interface PurchaseOrderDispatch {
   recovery: { erp_order_id: string; started_by: string; started_at: string; finished_at: string | null; outcome: string } | null;
 }
 
+export interface DispatchTarget {
+  environment: string;
+  company_id: string;
+  replenishment_dispatch: boolean;
+}
+
 export interface Approval {
   id: string;
   title: string;

@@ -41,17 +41,21 @@ def _uuid_matches(value: object, expected: str) -> bool:
         return False
 
 
+def matches_sandbox_target(tenant_id: str, environment: str, company_id: str) -> bool:
+    return (
+        _uuid_matches(tenant_id, EXPECTED_TENANT_ID)
+        and environment == EXPECTED_ENVIRONMENT
+        and _uuid_matches(company_id, EXPECTED_COMPANY_ID)
+    )
+
+
 def verify_sandbox_target(
     config: BusinessCentralConfig,
     credentials: SandboxVerifierCredentials,
     *,
     transport: httpx.BaseTransport | None = None,
 ) -> None:
-    if (
-        not _uuid_matches(config.tenant_id, EXPECTED_TENANT_ID)
-        or config.environment != EXPECTED_ENVIRONMENT
-        or not _uuid_matches(config.company_id, EXPECTED_COMPANY_ID)
-    ):
+    if not matches_sandbox_target(config.tenant_id, config.environment, config.company_id):
         raise SandboxVerificationError("Configured Business Central target does not match the approved sandbox target")
     if (
         not credentials.client_id
