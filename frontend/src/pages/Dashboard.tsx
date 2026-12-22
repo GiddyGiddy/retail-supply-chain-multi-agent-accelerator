@@ -3,6 +3,7 @@ import type { AccountInfo } from "@azure/msal-browser";
 import { apiRequest } from "../api";
 import { AgentStatus } from "../components/AgentStatus";
 import { DelayImpacts } from "../components/DelayImpacts";
+import { Replenishment } from "../components/Replenishment";
 import { SandboxPurchaseOrders } from "../components/SandboxPurchaseOrders";
 import { useApprovals } from "../hooks/useApprovals";
 
@@ -107,6 +108,7 @@ export function Dashboard({ account }: DashboardProps) {
       <AgentStatus apiOnline={apiOnline} account={account} />
       <SandboxPurchaseOrders account={account} />
       <DelayImpacts account={account} />
+      <Replenishment account={account} onEvaluated={() => void refresh()} />
       <section className="card">
         <p className="eyebrow">EXTERNAL CONTEXT · ADVISORY ONLY</p>
         <h2>Weather, trends and shipments</h2>

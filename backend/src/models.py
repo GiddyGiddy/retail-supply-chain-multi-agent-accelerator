@@ -52,6 +52,20 @@ class ExternalContextLiveRun(Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class ReplenishmentRun(Base):
+    """One scheduled replenishment attempt per time slot, with its per-item outcome."""
+
+    __tablename__ = "replenishment_runs"
+
+    slot: Mapped[str] = mapped_column(String(16), primary_key=True)
+    status: Mapped[str] = mapped_column(String(20), nullable=False)
+    report: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class ExternalContextReport(Base):
     __tablename__ = "external_context_reports"
 

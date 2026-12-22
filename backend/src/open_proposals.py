@@ -1,6 +1,6 @@
 """Allow only one open replenishment proposal per SKU and warehouse."""
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
@@ -35,7 +35,8 @@ def _is_open(approval: Approval) -> bool:
     return arrival is not None and arrival >= date.today()
 
 
-def find_open_proposal(db: Session, sku: str, warehouse_id: str) -> Approval | None:
+def find_open_proposal(db: Session, sku: str, warehouse_id: str | None = None) -> Approval | None:
+    """With no warehouse, any open proposal for the SKU counts, except fixed sandbox tests."""
     approvals = db.scalars(
         select(Approval)
         .options(selectinload(Approval.dispatch))
@@ -46,7 +47,8 @@ def find_open_proposal(db: Session, sku: str, warehouse_id: str) -> Approval | N
         payload = approval.payload
         if (
             payload.get("sku") == sku
-            and payload.get("warehouse_id") == warehouse_id
+            and (payload.get("warehouse_id") == warehouse_id if warehouse_id is not None
+                 else not payload.get("sandbox_test"))
             and (payload.get("reorder_quantity") or 0) > 0
             # A failed run held for review has nothing on order, so it blocks nothing.
             and payload.get("status") != "needs_human_review"
@@ -54,3 +56,15 @@ def find_open_proposal(db: Session, sku: str, warehouse_id: str) -> Approval | N
         ):
             return approval
     return None
+
+
+def recently_rejected(db: Session, sku: str, days: int) -> bool:
+    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+    for approval in db.scalars(select(Approval).where(Approval.status == "rejected")):
+        rejected_at = approval.payload.get("rejected_at")
+        if (
+            approval.payload.get("sku") == sku and not approval.payload.get("sandbox_test")
+            and rejected_at and datetime.fromisoformat(rejected_at) > cutoff
+        ):
+            return True
+    return False

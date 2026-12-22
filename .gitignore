@@ -13,3 +13,5 @@ frontend/playwright-report/
 *.tfvars
 !*.tfvars.example
 crash.log
+# Real vendors and prices stay out of the repository.
+planning.json

@@ -1,7 +1,7 @@
 import asyncio
 import logging
 from contextlib import asynccontextmanager, suppress
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Annotated
 from uuid import UUID
@@ -22,7 +22,7 @@ from agents.external_context.summarizer import summarize_approved_report
 from src.allocation_validation import validate_allocations
 from src.auth import CurrentUser, get_current_user, require_approval_user
 from src.config.settings import settings
-from src.database import Base, engine, get_db
+from src.database import Base, SessionLocal, engine, get_db
 from src.delay_impact import DelayImpactReport, delay_impacts
 from src.event_bus import event_bus
 from src.external_context import get_latest as latest_external_context, scheduler as external_context_scheduler
@@ -35,10 +35,16 @@ from src.manifests import (
     manifest_scope_from_env, resolve_manifest, submit_manifest,
 )
 from src.models import (
-    Approval, BusinessCentralOrderSnapshot, ExternalContextReport, PurchaseOrderDispatch, ShipmentManifestLine as ManifestLine,
+    Approval, BusinessCentralOrderSnapshot, ExternalContextReport, PurchaseOrderDispatch, ReplenishmentRun,
+    ShipmentManifestLine as ManifestLine,
 )
 from src.open_proposals import find_open_proposal, lock_item_location
+from src.planning import PlanningError, load_planning
 from src.purchase_order_dispatch import dispatch_held_order, reconcile_sandbox_order, recover_sandbox_draft
+from src.replenishment import (
+    ReplenishmentReport, evaluate, interval_hours, planned_skus, run_scheduled, schedule_enabled,
+    scheduler as replenishment_scheduler,
+)
 from src.sandbox_proposal import build_sandbox_proposal, sandbox_proposals_enabled
 from src.sandbox_target import SandboxVerificationError, SandboxVerifierCredentials, verify_sandbox_target
 from agents.tools.business_central import BusinessCentralConfig
@@ -115,13 +121,17 @@ class ManifestSummary(BaseModel):
 async def lifespan(_: FastAPI):
     Base.metadata.create_all(bind=engine)
     await event_bus.start()
-    context_task = asyncio.create_task(external_context_scheduler())
+    tasks = [
+        asyncio.create_task(external_context_scheduler()),
+        asyncio.create_task(replenishment_scheduler(_scheduled_replenishment)),
+    ]
     try:
         yield
     finally:
-        context_task.cancel()
-        with suppress(asyncio.CancelledError):
-            await context_task
+        for task in tasks:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
         await event_bus.stop()
 
 
@@ -175,8 +185,8 @@ def _read_sandbox_open_purchase_orders(config: BusinessCentralReadConfig) -> Ope
 
 
 def _with_demand(config: BusinessCentralReadConfig, result: OpenPurchaseOrders) -> OpenPurchaseOrders:
-    """Add stock and sales for the open PO items; a failure here never hides the PO lines."""
-    items = {line.item_number for order in result.orders for line in order.lines}
+    """Add stock and demand for open PO and planned items; a failure here never hides the PO lines."""
+    items = {line.item_number for order in result.orders for line in order.lines} | planned_skus()
     if not items:
         return result.model_copy(update={"demand": DemandSnapshot(items=[], sales_lines=[])})
     try:
@@ -199,6 +209,10 @@ def sync_sandbox_purchase_orders(
     _: Annotated[CurrentUser, Depends(require_approval_user)],
     db: Annotated[Session, Depends(get_db)],
 ) -> SyncedPurchaseOrders:
+    return _sync_snapshot(db)
+
+
+def _sync_snapshot(db: Session) -> SyncedPurchaseOrders:
     config = BusinessCentralReadConfig.from_env()
     result = _with_demand(config, _read_sandbox_open_purchase_orders(config))
     snapshot = BusinessCentralOrderSnapshot(
@@ -377,6 +391,50 @@ def list_delay_impacts(
         raise HTTPException(status_code=503, detail="Could not assess delay impact") from error
 
 
+def _evaluate_replenishment(db: Session) -> ReplenishmentReport:
+    return evaluate(db, manifest_scope_from_env(), load_planning(), context=latest_external_context(db))
+
+
+def _sync_and_evaluate(db: Session) -> ReplenishmentReport:
+    _sync_snapshot(db)
+    return _evaluate_replenishment(db)
+
+
+def _scheduled_replenishment() -> None:
+    run_scheduled(SessionLocal, _sync_and_evaluate)
+
+
+@app.post("/api/replenishment/evaluate", response_model=ReplenishmentReport)
+def evaluate_replenishment(
+    _: Annotated[CurrentUser, Depends(require_approval_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> ReplenishmentReport:
+    """Propose orders for planned items from the saved snapshot; no Business Central call is made."""
+    try:
+        return _evaluate_replenishment(db)
+    except (ManifestConfigError, PlanningError) as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except SQLAlchemyError as error:
+        db.rollback()
+        logger.error("Could not evaluate replenishment")
+        raise HTTPException(status_code=503, detail="Could not evaluate replenishment") from error
+
+
+@app.get("/api/replenishment/status")
+def replenishment_status(
+    _: Annotated[CurrentUser, Depends(require_approval_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> dict:
+    last = db.scalar(select(ReplenishmentRun).order_by(ReplenishmentRun.started_at.desc()).limit(1))
+    return {
+        "scheduled": schedule_enabled(),
+        "interval_hours": interval_hours(),
+        "last_run": None if last is None else {
+            "slot": last.slot, "status": last.status, "finished_at": last.finished_at, "report": last.report,
+        },
+    }
+
+
 @app.post("/api/external-context/reports", status_code=status.HTTP_201_CREATED)
 def summarize_external_report(
     report: ApprovedExternalReport,
@@ -448,6 +506,9 @@ async def decide_approval(
         db.rollback()
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Approval was already decided")
 
+    if decision.decision == "rejected":
+        # Scheduled evaluation reads this so a rejection is not immediately re-proposed.
+        approval.payload = {**approval.payload, "rejected_at": datetime.now(timezone.utc).isoformat()}
     if decision.decision == "approved" and approval.payload.get("sourcing_strategy") == "VENDOR_PO":
         db.add(PurchaseOrderDispatch(
             approval_id=approval.id,
