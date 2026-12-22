@@ -60,7 +60,13 @@ td:first-child { min-width: 300px; }
 .table-summary { display: block; max-width: 470px; color: #697d85; margin-top: 5px; line-height: 1.5; }
 .draft-confirmation { margin-top: 8px; padding: 10px 12px; border-radius: 8px; background: #ecf8f0; color: #226e49; line-height: 1.5; }
 .draft-confirmation strong, .draft-confirmation span { display: block; }
-.actions { display: flex; gap: 7px; }
+.actions { display: flex; gap: 7px; flex-wrap: wrap; }
+.table-compact td:first-child { min-width: 0; }
+.form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin: 16px 0; }
+.manifest-form label { display: flex; flex-direction: column; gap: 5px; font-size: 12px; font-weight: 700; }
+.manifest-form .form-block { margin-top: 12px; }
+.manifest-form input, .manifest-form select, .manifest-form textarea { width: 100%; padding: 9px 11px; border: 1px solid #dce6e1; border-radius: 9px; color: #172f3b; background: white; font: inherit; font-weight: 400; }
+.manifest-form textarea { font-family: ui-monospace, Consolas, monospace; resize: vertical; }
 .empty-state { color: #697d85; background: #f7f9f8; border-radius: 10px; padding: 25px; margin-top: 18px; text-align: center; }
 .notice { color: #226e49; background: #ecf8f0; border-radius: 8px; padding: 10px 12px; font-size: 13px; }
 .error { color: #a53d3d; background: #fff1f1; padding: 10px 12px; border-radius: 8px; }

@@ -72,7 +72,10 @@ export function DelayImpacts({ account }: { account: AccountInfo | null }) {
           {loading ? "Checking..." : "Check delay impact"}
         </button>
       </div>
-      <p className="muted">Approvers only. Uses the saved Business Central snapshot, verified manifests and current tracking.</p>
+      <p className="muted">
+        Approvers only. Uses the saved Business Central snapshot, verified <a href="/manifests">manifests</a> and
+        current tracking.
+      </p>
       {error && <p className="error" role="status">{error}</p>}
       {report?.status === "unavailable" && <p className="error" role="status">{report.reason}</p>}
       {report?.status === "ok" && (

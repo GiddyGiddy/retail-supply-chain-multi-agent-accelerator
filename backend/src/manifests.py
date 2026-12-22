@@ -8,8 +8,9 @@ provider shipment a row's keys point to and never marks a row verified.
 import os
 import re
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Protocol
 from uuid import UUID
 
@@ -133,7 +134,15 @@ def manifest_lines(db: Session, scope: ManifestScope, manifest_pk: str) -> list[
     return sorted(manifest.lines, key=lambda line: (line.po_number, line.po_line_no, line.source_allocation_id))
 
 
-def resolve_manifest(db: Session, scope: ManifestScope, manifest_pk: str, resolver: Resolves) -> dict:
+def is_closed(line: ShipmentManifestLine) -> bool:
+    """Business Central no longer shows the PO line as open, so its shipment needs no more calls."""
+    return bool({"line_fully_received", "po_line_not_found"} & set(line.validation_reasons or []))
+
+
+def resolve_manifest(
+    db: Session, scope: ManifestScope, manifest_pk: str, resolver: Resolves, *,
+    only: Callable[[ShipmentManifestLine], bool] | None = None,
+) -> dict:
     """Look up each distinct shipment key once and record the outcome on its rows."""
     manifest = _find(db, scope, manifest_pk)
     newest = db.scalar(
@@ -146,6 +155,8 @@ def resolve_manifest(db: Session, scope: ManifestScope, manifest_pk: str, resolv
         raise ManifestConflict("Only the latest active revision of a manifest can be resolved")
     groups: dict[tuple[str, str, str], list[ShipmentManifestLine]] = {}
     for line in manifest.lines:
+        if only is not None and not only(line):
+            continue
         key = line.master_bol if line.tracker_provider == "terminal49" else line.tracking_number
         groups.setdefault((line.tracker_provider, line.carrier_code, str(key)), []).append(line)
     if len(groups) > MAX_LOOKUPS:
@@ -157,6 +168,11 @@ def resolve_manifest(db: Session, scope: ManifestScope, manifest_pk: str, resolv
             status, reason, reference = result.status, result.reason, result.reference
             if provider == "terminal49" and status == "resolved" and norm_key(line.container_number) not in result.containers:
                 status, reason, reference = "unresolved", "container_not_on_shipment", None
+            if status == "error" and line.resolution_status == "resolved" and line.shipment_reference:
+                # A failed call says nothing new about the shipment. The earlier result still
+                # expires on time, because its resolved_at is left unchanged.
+                line.resolution_reason = reason
+                continue
             line.resolution_status, line.resolution_reason = status, reason
             line.shipment_reference, line.resolved_at = reference, now
             # A changed resolution invalidates any earlier verification until it is checked again.
@@ -168,6 +184,39 @@ def resolve_manifest(db: Session, scope: ManifestScope, manifest_pk: str, resolv
         "by_status": dict(Counter(line.resolution_status for line in manifest.lines)),
         "by_reason": dict(Counter(line.resolution_reason for line in manifest.lines)),
     }
+
+
+def refresh_expiring_resolutions(
+    db: Session, scope: ManifestScope, resolver: Resolves, *, older_than: timedelta, now: datetime | None = None,
+) -> int:
+    """Repeat earlier successful lookups before they expire, oldest first. Returns the lookups made."""
+    cutoff = (now or datetime.now(timezone.utc)) - older_than
+
+    def resolved_at(line: ShipmentManifestLine) -> datetime:
+        value = line.resolved_at
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+    def due(line: ShipmentManifestLine) -> bool:
+        return (
+            line.resolution_status == "resolved" and line.resolved_at is not None
+            and resolved_at(line) <= cutoff and not is_closed(line)
+        )
+
+    pending = []
+    for manifest, _ in current_manifests(db, scope):
+        lines = [line for line in manifest.lines if due(line)] if manifest.status == "active" else []
+        if lines:
+            pending.append((min(map(resolved_at, lines)), manifest.id))
+    lookups = 0
+    for _, manifest_pk in sorted(pending):
+        if lookups >= MAX_LOOKUPS:
+            break
+        try:
+            lookups += resolve_manifest(db, scope, manifest_pk, resolver, only=due)["lookups"]
+        except (ManifestConflict, ValueError):
+            # Revised or cancelled meanwhile, or too many shipments for one pass.
+            db.rollback()
+    return lookups
 
 
 def current_manifests(db: Session, scope: ManifestScope) -> list[tuple[ShipmentManifest, int]]:

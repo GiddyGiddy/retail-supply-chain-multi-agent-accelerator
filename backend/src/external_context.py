@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import os
+from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any
 
@@ -12,14 +13,18 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from agents.external_context.client import collect
+from agents.external_context.resolvers import ShipmentResolver
 from agents.external_context.scope import parse_scope
 from agents.external_context.shipment_mapping import (
     MAPPING_UNAVAILABLE,
     unmatched_shipment_observation,
 )
 from agents.external_context.shipment_providers import SHIPMENT_PROVIDERS
+from src.allocation_validation import max_age, validate_allocations
 from src.database import SessionLocal
-from src.manifests import ManifestConfigError, current_manifests, manifest_scope_from_env
+from src.manifests import (
+    ManifestConfigError, current_manifests, is_closed, manifest_scope_from_env, refresh_expiring_resolutions,
+)
 from src.models import ExternalContextLiveRun, ExternalContextReport, ExternalContextRun
 
 logger = logging.getLogger(__name__)
@@ -156,6 +161,7 @@ def _live_slot(now: datetime) -> str:
 
 async def _collect_once(
     model: Any, key_field: str, key: str, scope: dict[str, Any], sections: tuple[str, ...],
+    before: Callable[[], None] | None = None,
 ) -> None:
     """Reserve the slot before calling providers so a restart cannot repeat the attempt."""
     with SessionLocal() as db:
@@ -165,6 +171,11 @@ async def _collect_once(
         except IntegrityError:
             db.rollback()
             return
+        if before is not None:
+            try:
+                await asyncio.to_thread(before)
+            except Exception:
+                logger.exception("Could not refresh shipment lookups; they are retried in the next period")
         try:
             snapshot = await collect(scope, sections=sections)
         except Exception:
@@ -188,9 +199,24 @@ async def collect_today(scope: dict[str, Any]) -> None:
     await _collect_once(ExternalContextRun, "day", _utcnow().date().isoformat(), scope, ("trends",))
 
 
+def refresh_manifest_lookups() -> None:
+    """Repeat lookups that are halfway to expiry, then revalidate. Blocking; run it in a thread."""
+    try:
+        manifest_scope = manifest_scope_from_env()
+    except ManifestConfigError:
+        return
+    with SessionLocal() as db, ShipmentResolver() as resolver:
+        refresh_expiring_resolutions(db, manifest_scope, resolver, older_than=max_age() / 2)
+        # Always revalidate, so a lookup that could not be repeated shows as expired.
+        validate_allocations(db, manifest_scope)
+
+
 async def collect_live(scope: dict[str, Any]) -> None:
     """Frequent run for weather and shipment tracking, which expire within hours."""
-    await _collect_once(ExternalContextLiveRun, "slot", _live_slot(_utcnow()), scope, ("weather", "shipments"))
+    await _collect_once(
+        ExternalContextLiveRun, "slot", _live_slot(_utcnow()), scope, ("weather", "shipments"),
+        before=refresh_manifest_lookups,
+    )
 
 
 MAX_TRACKED_SHIPMENTS = 20
@@ -207,8 +233,7 @@ def manifest_shipments(db: Session) -> list[dict[str, str]]:
         if manifest.status != "active":
             continue
         for line in manifest.lines:
-            done = {"line_fully_received", "po_line_not_found"} & set(line.validation_reasons or [])
-            if line.resolution_status != "resolved" or not line.shipment_reference or done:
+            if line.resolution_status != "resolved" or not line.shipment_reference or is_closed(line):
                 continue
             target = {"provider": line.tracker_provider, "reference": line.shipment_reference}
             if target not in found:

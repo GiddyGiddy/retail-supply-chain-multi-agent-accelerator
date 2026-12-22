@@ -4,6 +4,7 @@ import { apiRequest } from "../api";
 
 interface PurchaseOrderLine {
   id: string;
+  sequence: number | null;
   item_number: string;
   location_id: string | null;
   item_variant_id: string | null;
@@ -93,7 +94,7 @@ export function SandboxPurchaseOrders({ account }: { account: AccountInfo | null
                 <tbody>
                   {data.orders.flatMap((order) => order.lines.map((line) => (
                     <tr key={`${order.id}-${line.id}`}>
-                      <td><strong>{order.number}</strong><span className="table-summary">{order.status} · line {line.id}</span></td>
+                      <td><strong>{order.number}</strong><span className="table-summary">{order.status} · line {line.sequence ?? "unknown"}</span></td>
                       <td>{line.item_number}<span className="table-summary">Variant: {displayId(line.item_variant_id)}</span></td>
                       <td>{displayId(line.location_id)}</td>
                       <td>{line.quantity} / {line.received_quantity} {line.unit_of_measure ?? ""}</td>

@@ -19,7 +19,12 @@ export async function apiRequest<T>(
   });
   if (!response.ok) {
     const body = await response.json().catch(() => null);
-    throw new Error(body?.detail ?? `Request failed (${response.status})`);
+    // Request validation errors arrive as a list rather than a message.
+    const detail = Array.isArray(body?.detail)
+      ? body.detail.map((item: { loc?: unknown[]; msg?: string }) =>
+        `${item.loc?.filter((part) => part !== "body").join(".") || "request"}: ${item.msg}`).join("; ")
+      : body?.detail;
+    throw new Error(detail ?? `Request failed (${response.status})`);
   }
   return response.json() as Promise<T>;
 }
