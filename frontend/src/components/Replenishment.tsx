@@ -11,6 +11,7 @@ interface ReplenishmentReport {
     outcome: "proposed" | "already_open" | "recently_rejected" | "no_order" | "skipped";
     quantity: number | null;
     message: string;
+    source?: "planning_file" | "business_central";
   }[];
 }
 
@@ -22,12 +23,20 @@ interface ReplenishmentStatus {
 
 function Results({ report }: { report: ReplenishmentReport }) {
   if (report.status === "unavailable") return <p className="error" role="status">{report.reason}</p>;
+  if (report.results.length === 0) {
+    return (
+      <p className="muted">
+        No planned items. In Business Central, give an item a vendor and a reorder point or safety stock.
+      </p>
+    );
+  }
   return (
     <ul>
       {report.results.map((result) => (
         <li key={result.sku}>
           <strong>{result.sku}: {result.outcome.replaceAll("_", " ")}</strong>
           {result.quantity ? ` · ${result.quantity} units` : ""}
+          {result.source === "business_central" ? " · from item card" : ""}
           <span className="muted"> · {result.message}</span>
         </li>
       ))}
@@ -81,7 +90,7 @@ export function Replenishment({ account, onEvaluated }: { account: AccountInfo |
         </button>
       </div>
       <p className="muted">
-        Approvers only. Uses the saved snapshot and your planning file. Proposals wait in the approval queue.
+        Approvers only. Uses the saved snapshot, item cards and your planning file. Proposals wait in the approval queue.
       </p>
       {error && <p className="error" role="status">{error}</p>}
       {report && <Results report={report} />}

@@ -23,7 +23,9 @@ from src.integrations.business_central_reader import OpenPurchaseOrders
 from src.manifests import ManifestScope
 from src.models import Approval, ReplenishmentRun
 from src.open_proposals import find_open_proposal, lock_item_location, recently_rejected
-from src.planning import PlanningError, PlanningFile, PlanningItem, load_planning
+from src.planning import (
+    PlanningError, PlanningFile, PlanningItem, from_business_central, load_planning, planning_path,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +38,7 @@ class ItemResult(BaseModel):
     quantity: int | None = None
     message: str
     approval_id: str | None = None
+    source: Literal["planning_file", "business_central"] = "planning_file"
 
 
 class ReplenishmentReport(BaseModel):
@@ -107,6 +110,7 @@ def _facts(item: PlanningItem, snapshot: OpenPurchaseOrders, today: date) -> Sup
         "unit_of_measure": stock.base_unit,
         "on_hand": math.floor(stock.inventory),
         "safety_stock": item.safety_stock,
+        "item_reorder_point": item.reorder_point,
         "weekly_demand": item.weekly_demand,
         # The slowest vendor sets the window that existing supply has to cover.
         "lead_time_days": max(vendor.lead_time_days for vendor in item.vendors),
@@ -153,7 +157,7 @@ def _propose(db: Session, sku: str, proposal: SupplyChainState) -> ItemResult:
 
 
 def evaluate(
-    db: Session, scope: ManifestScope, planning: PlanningFile, *, context: dict[str, Any],
+    db: Session, scope: ManifestScope, planning: PlanningFile | None, *, context: dict[str, Any],
     now: datetime | None = None,
 ) -> ReplenishmentReport:
     now = now or datetime.now(timezone.utc)
@@ -174,16 +178,28 @@ def evaluate(
     if snapshot.demand is None:
         return unavailable(snapshot.demand_error or "The snapshot has no stock or sales data.", fetched)
 
-    results = []
-    for item in planning.items:
+    rows = snapshot.demand.planning_rows
+    if planning is None and rows is None:
+        return unavailable("The snapshot has no Business Central planning data. Load open PO lines again.", fetched)
+
+    overrides = {item.sku: item for item in planning.items} if planning else {}
+    from_bc, problems = from_business_central([row for row in rows or [] if row.number not in overrides])
+    results = [
+        ItemResult(sku=sku, outcome="skipped", message=message, source="business_central")
+        for sku, message in problems.items()
+    ]
+    planned = [("planning_file", item) for item in overrides.values()]
+    planned += [("business_central", item) for item in from_bc]
+    for source, item in planned:
         try:
             facts = _facts(item, snapshot, now.date())
         except _Skip as reason:
-            results.append(ItemResult(sku=item.sku, outcome="skipped", message=str(reason)))
+            results.append(ItemResult(sku=item.sku, outcome="skipped", message=str(reason), source=source))
             continue
         proposal = run_supply_chain_workflow(COMMAND, external_context=context, inputs=facts)
         proposal["planning_snapshot_id"] = saved.id
-        results.append(_propose(db, item.sku, proposal))
+        proposal["planning_source"] = source
+        results.append(_propose(db, item.sku, proposal).model_copy(update={"source": source}))
     return ReplenishmentReport(status="ok", generated_at=now, snapshot_fetched_at=fetched, results=results)
 
 
@@ -239,7 +255,9 @@ async def scheduler(run_once: Callable[[], None]) -> None:
 
 
 def planned_skus() -> set[str]:
-    """Items the Business Central sync must read even when they have no open purchase order."""
+    """Planning-file items the Business Central sync must read even without an open purchase order."""
+    if not planning_path():
+        return set()
     try:
         return {item.sku for item in load_planning().items}
     except PlanningError as error:

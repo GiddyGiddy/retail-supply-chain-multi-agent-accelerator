@@ -394,6 +394,34 @@ def test_demand_read_keeps_only_unshipped_lines_for_open_po_items(monkeypatch):
     ]
 
 
+def test_planning_page_adds_planned_items_to_the_demand_read(monkeypatch):
+    monkeypatch.delenv("BC_CLIENT_ID", raising=False)
+
+    def card(number, vendor="V1", safety=5):
+        return {
+            "number": number, "vendorNumber": vendor, "reorderPoint": 0, "safetyStockQuantity": safety,
+            "minimumOrderQuantity": 0, "orderMultiple": 0, "lastDirectCost": 2.5, "leadTimeDays": 7,
+            "vendorCurrencyCode": "", "localCurrencyCode": "EUR", "purchased": True, "orderingBlocked": False,
+        }
+
+    def handle(request):
+        if "oauth2" in request.url.path:
+            return httpx.Response(200, json={"access_token": "reader-token"})
+        assert request.method == "GET"
+        if request.url.path.endswith("/itemPlanningParameters"):
+            assert "/api/inventarmind/planning/v1.0/companies(" in request.url.path
+            return httpx.Response(200, json={"value": [card("SKU-9"), card("UNPLANNED", safety=0)]})
+        if request.url.path.endswith("/items"):
+            return httpx.Response(200, json={"value": [{"number": "SKU-9", "inventory": 1}]})
+        return httpx.Response(200, json={"value": []})
+
+    with BusinessCentralReadClient(_config(planning_api=True), transport=httpx.MockTransport(handle)) as client:
+        demand = client.read_demand(set())
+    assert demand.requested_items == ["SKU-9"]
+    assert [row.number for row in demand.planning_rows] == ["SKU-9"]
+    assert [item.number for item in demand.items] == ["SKU-9"]
+
+
 def test_failed_demand_read_still_saves_purchase_lines(snapshot_api, monkeypatch):
     client, _ = snapshot_api
 

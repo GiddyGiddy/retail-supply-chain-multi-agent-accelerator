@@ -39,7 +39,7 @@ from src.models import (
     ShipmentManifestLine as ManifestLine,
 )
 from src.open_proposals import find_open_proposal, lock_item_location
-from src.planning import PlanningError, load_planning
+from src.planning import PlanningError, load_planning, planning_path
 from src.purchase_order_dispatch import dispatch_held_order, reconcile_sandbox_order, recover_sandbox_draft
 from src.replenishment import (
     ReplenishmentReport, evaluate, interval_hours, planned_skus, run_scheduled, schedule_enabled,
@@ -187,7 +187,7 @@ def _read_sandbox_open_purchase_orders(config: BusinessCentralReadConfig) -> Ope
 def _with_demand(config: BusinessCentralReadConfig, result: OpenPurchaseOrders) -> OpenPurchaseOrders:
     """Add stock and demand for open PO and planned items; a failure here never hides the PO lines."""
     items = {line.item_number for order in result.orders for line in order.lines} | planned_skus()
-    if not items:
+    if not items and not config.planning_api:
         return result.model_copy(update={"demand": DemandSnapshot(items=[], sales_lines=[])})
     try:
         with BusinessCentralReadClient(config) as client:
@@ -392,7 +392,10 @@ def list_delay_impacts(
 
 
 def _evaluate_replenishment(db: Session) -> ReplenishmentReport:
-    return evaluate(db, manifest_scope_from_env(), load_planning(), context=latest_external_context(db))
+    planning = load_planning() if planning_path() else None
+    if planning is None and not BusinessCentralReadConfig.from_env().planning_api:
+        raise PlanningError("Set REPLENISHMENT_PLANNING_FILE or enable BC_PLANNING_API_ENABLED")
+    return evaluate(db, manifest_scope_from_env(), planning, context=latest_external_context(db))
 
 
 def _sync_and_evaluate(db: Session) -> ReplenishmentReport:

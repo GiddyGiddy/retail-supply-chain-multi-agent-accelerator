@@ -130,6 +130,76 @@ def test_ambiguous_or_covered_items_are_never_ordered(api, planning, snapshot, o
     assert _approvals(sessions) == []
 
 
+def _card(number="SKU-1", **overrides):
+    return {
+        "number": number, "vendor_number": "V1", "reorder_point": "0", "safety_stock": "50",
+        "minimum_order_quantity": "0", "order_multiple": "0", "last_direct_cost": "2", "lead_time_days": 14,
+        "vendor_currency": "", "local_currency": "EUR", "purchased": True, "ordering_blocked": False, **overrides,
+    }
+
+
+def _with_cards(cards, **snapshot):
+    saved = _bc(**snapshot)
+    saved["demand"]["planning_rows"] = cards
+    return saved
+
+
+@pytest.fixture
+def cards_only(monkeypatch):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("REPLENISHMENT_PLANNING_FILE", raising=False)
+    monkeypatch.setenv("BC_PLANNING_API_ENABLED", "true")
+
+
+def test_item_cards_plan_without_a_file_including_reorder_point_and_order_multiple(api, cards_only):
+    client, sessions = api
+    _store_snapshot(sessions, _with_cards([_card(reorder_point="80", order_multiple="25")], stock="10"))
+
+    [result] = _evaluate(client)["results"]
+
+    # The card's reorder point of 80 exceeds safety stock, and 70 short rounds up to a multiple of 25.
+    assert (result["outcome"], result["quantity"], result["source"]) == ("proposed", 75, "business_central")
+
+
+@pytest.mark.parametrize("change,message", [
+    ({"purchased": False}, "production, assembly or transfer"),
+    ({"ordering_blocked": True}, "blocked for purchasing"),
+    ({"lead_time_days": -1}, "No lead time"),
+    ({"last_direct_cost": "0"}, "no last direct cost"),
+    ({"vendor_currency": "USD"}, "foreign currency"),
+    ({"local_currency": "GBP"}, "Only USD and EUR"),
+    ({"lead_time_days": 900}, "outside the supported range"),
+])
+def test_incomplete_item_cards_are_skipped(api, cards_only, change, message):
+    client, sessions = api
+    _store_snapshot(sessions, _with_cards([_card(**change)]))
+
+    [result] = _evaluate(client)["results"]
+
+    assert result["outcome"] == "skipped" and message in result["message"]
+    assert _approvals(sessions) == []
+
+
+def test_planning_file_overrides_the_item_card(api, planning, monkeypatch):
+    client, sessions = api
+    monkeypatch.setenv("BC_PLANNING_API_ENABLED", "true")
+    planning(_item("SKU-1", safety_stock=20))
+    card = _card(safety_stock="500", vendor_currency="USD")
+    _store_snapshot(sessions, _with_cards([card], stock="0"))
+
+    [result] = _evaluate(client)["results"]
+
+    assert (result["quantity"], result["source"]) == (20, "planning_file")
+
+
+def test_without_a_file_or_the_planning_page_nothing_is_evaluated(api, cards_only, monkeypatch):
+    client, sessions = api
+    _store_snapshot(sessions, _bc())
+    assert "no Business Central planning data" in _evaluate(client)["reason"]
+    monkeypatch.setenv("BC_PLANNING_API_ENABLED", "false")
+    assert client.post("/api/replenishment/evaluate").status_code == 503
+
+
 def test_stale_snapshot_and_invalid_planning_file_stop_evaluation(api, planning):
     client, sessions = api
     _store_snapshot(sessions, _bc(), age=timedelta(hours=30))

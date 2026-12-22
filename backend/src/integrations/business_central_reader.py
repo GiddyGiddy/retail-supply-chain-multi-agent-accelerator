@@ -36,6 +36,7 @@ class BusinessCentralReadConfig:
     client_id: str
     client_secret: str
     enabled: bool = False
+    planning_api: bool = False
 
     @classmethod
     def from_env(cls) -> "BusinessCentralReadConfig":
@@ -46,6 +47,7 @@ class BusinessCentralReadConfig:
             client_id=os.getenv("BC_READ_CLIENT_ID", ""),
             client_secret=os.getenv("BC_READ_CLIENT_SECRET", ""),
             enabled=os.getenv("BC_READ_ENABLED", "").strip().lower() == "true",
+            planning_api=os.getenv("BC_PLANNING_API_ENABLED", "").strip().lower() == "true",
         )
 
     def validate(self) -> None:
@@ -67,6 +69,14 @@ class BusinessCentralReadConfig:
     @property
     def company_url(self) -> str:
         return f"{API_HOST}/v2.0/{self.tenant_id}/{self.environment}/api/v2.0/companies({self.company_id})"
+
+    @property
+    def planning_url(self) -> str:
+        """The custom API published by the business-central-extension in this repository."""
+        return (
+            f"{API_HOST}/v2.0/{self.tenant_id}/{self.environment}"
+            f"/api/inventarmind/planning/v1.0/companies({self.company_id})"
+        )
 
 
 class _Order(BaseModel):
@@ -166,6 +176,24 @@ class SalesLineView(BaseModel):
     shipment_date: date | None
 
 
+class PlanningRowView(BaseModel):
+    """One row of the extension's item planning page; quantities are in the base unit."""
+
+    model_config = ConfigDict(populate_by_name=True, allow_inf_nan=False)
+    number: str = Field(min_length=1)
+    vendor_number: str = Field(alias="vendorNumber")
+    reorder_point: Decimal = Field(alias="reorderPoint")
+    safety_stock: Decimal = Field(alias="safetyStockQuantity")
+    minimum_order_quantity: Decimal = Field(alias="minimumOrderQuantity")
+    order_multiple: Decimal = Field(alias="orderMultiple")
+    last_direct_cost: Decimal = Field(alias="lastDirectCost")
+    lead_time_days: StrictInt = Field(alias="leadTimeDays")
+    vendor_currency: str = Field(alias="vendorCurrencyCode")
+    local_currency: str = Field(alias="localCurrencyCode")
+    purchased: StrictBool
+    ordering_blocked: StrictBool = Field(alias="orderingBlocked")
+
+
 class DemandSnapshot(BaseModel):
     """Company-wide stock, unshipped sales and unreleased purchases for the requested items."""
 
@@ -173,6 +201,8 @@ class DemandSnapshot(BaseModel):
     sales_lines: list[SalesLineView]
     requested_items: list[str] = Field(default_factory=list)
     unreleased_receipts: list[PurchaseOrderLineView] = Field(default_factory=list)
+    # None means the planning page was not read, which differs from "no planned items".
+    planning_rows: list[PlanningRowView] | None = None
 
 
 class OpenPurchaseOrders(BaseModel):
@@ -223,8 +253,8 @@ class BusinessCentralReadClient:
             raise BusinessCentralReadError("Business Central read-only authentication returned an invalid token")
         return token
 
-    def _pages(self, path: str, token: str, *, fields: str) -> list[dict[str, Any]]:
-        initial_url = f"{self.config.company_url}/{path}"
+    def _pages(self, path: str, token: str, *, fields: str, base: str | None = None) -> list[dict[str, Any]]:
+        initial_url = f"{base or self.config.company_url}/{path}"
         expected = urlsplit(initial_url)
         url = str(httpx.URL(initial_url).copy_add_param("$select", fields))
         visited: set[str] = set()
@@ -258,9 +288,28 @@ class BusinessCentralReadClient:
                 raise BusinessCentralReadError("Business Central returned an unsafe pagination link")
         raise BusinessCentralReadError("Business Central pagination limit reached; results are incomplete")
 
+    def _planned_rows(self, token: str) -> list[PlanningRowView]:
+        """Items with a vendor and a reorder point or safety stock set in Business Central."""
+        rows = [
+            PlanningRowView.model_validate(raw)
+            for raw in self._pages(
+                "itemPlanningParameters", token, base=self.config.planning_url,
+                fields=(
+                    "number,vendorNumber,reorderPoint,safetyStockQuantity,minimumOrderQuantity,orderMultiple,"
+                    "lastDirectCost,leadTimeDays,vendorCurrencyCode,localCurrencyCode,purchased,orderingBlocked"
+                ),
+            )
+        ]
+        planned = [row for row in rows if row.vendor_number and (row.reorder_point > 0 or row.safety_stock > 0)]
+        if len(planned) > MAX_ORDERS:
+            raise BusinessCentralReadError("Business Central planned item limit reached; results are incomplete")
+        return planned
+
     def read_demand(self, item_numbers: set[str]) -> DemandSnapshot:
         token = self._access_token()
         try:
+            planning_rows = self._planned_rows(token) if self.config.planning_api else None
+            item_numbers = item_numbers | {row.number for row in planning_rows or []}
             items = [
                 _Item.model_validate(raw)
                 for raw in self._pages("items", token, fields="number,inventory,baseUnitOfMeasureCode,blocked")
@@ -303,6 +352,7 @@ class BusinessCentralReadClient:
         return DemandSnapshot(
             items=[ItemStockView(**item.model_dump()) for item in items], sales_lines=sales_lines,
             requested_items=sorted(item_numbers), unreleased_receipts=unreleased_receipts,
+            planning_rows=planning_rows,
         )
 
     def list_open_item_orders(self) -> OpenPurchaseOrders:
