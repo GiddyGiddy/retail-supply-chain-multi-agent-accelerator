@@ -243,6 +243,34 @@ def test_sandbox_endpoint_requires_approver_when_auth_enabled(monkeypatch):
     assert response.status_code == 403
 
 
+def test_lines_expanded_with_their_order_need_no_further_requests_unless_paged(monkeypatch):
+    monkeypatch.delenv("BC_CLIENT_ID", raising=False)
+    paged = "88888888-8888-8888-8888-888888888888"
+    requested = []
+
+    def handle(request):
+        path = request.url.path
+        if "oauth2" in path:
+            return httpx.Response(200, json={"access_token": "t"})
+        requested.append(path.rsplit("/", 1)[-1])
+        if path.endswith("/purchaseOrders"):
+            assert request.url.params["$expand"].startswith("purchaseOrderLines($select=")
+            return httpx.Response(200, json={"value": [
+                {**_order(), "purchaseOrderLines": [_line()]},
+                {**_order(paged), "purchaseOrderLines": [_line(LINE2, documentId=paged)],
+                 "purchaseOrderLines@odata.nextLink": "more"},
+            ]})
+        return httpx.Response(200, json={"value": [
+            _line(LINE2, documentId=paged), _line(LINE1, documentId=paged, sequence=20000),
+        ]})
+
+    with BusinessCentralReadClient(_config(), transport=httpx.MockTransport(handle)) as client:
+        result = client.list_open_item_orders()
+
+    assert requested == ["purchaseOrders", "purchaseOrderLines"]
+    assert [len(order.lines) for order in result.orders] == [1, 2]
+
+
 def _configure_endpoint(monkeypatch):
     for key, value in {
         "BC_READ_ENABLED": "true", "BC_READ_CLIENT_ID": CLIENT,

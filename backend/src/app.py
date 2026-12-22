@@ -6,8 +6,9 @@ from decimal import Decimal
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import Depends, FastAPI, HTTPException, Response, status
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import PlainTextResponse
 from openai import OpenAIError
 from pydantic import BaseModel, ConfigDict, ValidationError
 from sqlalchemy import select, update
@@ -21,6 +22,10 @@ from agents.external_context.resolvers import ShipmentResolver
 from agents.external_context.summarizer import summarize_approved_report
 from src.allocation_validation import validate_allocations
 from src.auth import CurrentUser, get_current_user, require_approval_user
+from src.bc_webhooks import (
+    TOPIC as INVENTORY_TOPIC, WebhookRejected, change_event, client_state, subscription_loop, trigger_loop,
+    webhooks_enabled,
+)
 from src.config.settings import settings
 from src.database import Base, SessionLocal, engine, get_db
 from src.delay_impact import DelayImpactReport, delay_impacts
@@ -44,8 +49,8 @@ from src.purchase_order_dispatch import (
     dispatch_held_order, live_sandbox_dispatch_enabled, reconcile_sandbox_order, recover_sandbox_draft,
 )
 from src.replenishment import (
-    ReplenishmentReport, evaluate, interval_hours, planned_skus, run_scheduled, schedule_enabled,
-    scheduler as replenishment_scheduler,
+    ReplenishmentReport, evaluate, interval_hours, planned_skus, run_scheduled, run_trigger, run_triggered,
+    schedule_enabled, scheduler as replenishment_scheduler,
 )
 from src.sandbox_proposal import build_sandbox_proposal, sandbox_proposals_enabled
 from src.sandbox_target import (
@@ -129,6 +134,8 @@ async def lifespan(_: FastAPI):
     tasks = [
         asyncio.create_task(external_context_scheduler()),
         asyncio.create_task(replenishment_scheduler(_scheduled_replenishment)),
+        asyncio.create_task(subscription_loop(SessionLocal)),
+        asyncio.create_task(trigger_loop(_triggered_replenishment)),
     ]
     try:
         yield
@@ -418,6 +425,43 @@ def _scheduled_replenishment() -> None:
     run_scheduled(SessionLocal, _sync_and_evaluate)
 
 
+def _triggered_replenishment() -> bool:
+    return run_triggered(SessionLocal, _sync_and_evaluate)
+
+
+MAX_WEBHOOK_BYTES = 1_000_000
+
+
+@app.post("/api/bc-webhooks")
+async def business_central_webhook(request: Request, validationToken: str | None = None) -> Response:
+    """Receive Business Central change notifications. Authenticated by the shared client state.
+
+    Business Central deletes a subscription after most error responses; 5xx makes it retry.
+    """
+    if not webhooks_enabled():
+        raise HTTPException(status_code=404, detail="Not found")
+    if validationToken is not None:
+        # The subscription handshake: the token has to be returned unchanged.
+        if len(validationToken) > 2048:
+            raise HTTPException(status_code=400, detail="Invalid validation token")
+        return PlainTextResponse(validationToken, headers={"X-Content-Type-Options": "nosniff"})
+    state = client_state()
+    if not state:
+        raise HTTPException(status_code=503, detail="Webhook client state is not configured")
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > MAX_WEBHOOK_BYTES:
+            raise HTTPException(status_code=413, detail="Notification is too large")
+    try:
+        event = change_event(bytes(body), state)
+    except WebhookRejected as error:
+        raise HTTPException(status_code=401, detail=str(error)) from error
+    if event is not None and not await event_bus.publish(INVENTORY_TOPIC, event):
+        raise HTTPException(status_code=503, detail="Event streaming is unavailable")
+    return Response(status_code=200)
+
+
 @app.post("/api/replenishment/evaluate", response_model=ReplenishmentReport)
 def evaluate_replenishment(
     _: Annotated[CurrentUser, Depends(require_approval_user)],
@@ -443,8 +487,10 @@ def replenishment_status(
     return {
         "scheduled": schedule_enabled(),
         "interval_hours": interval_hours(),
+        "change_triggered": webhooks_enabled(),
         "last_run": None if last is None else {
-            "slot": last.slot, "status": last.status, "finished_at": last.finished_at, "report": last.report,
+            "slot": last.slot, "trigger": run_trigger(last.slot), "status": last.status,
+            "finished_at": last.finished_at, "report": last.report,
         },
     }
 

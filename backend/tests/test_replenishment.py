@@ -7,7 +7,7 @@ from sqlalchemy import select
 import src.app as api_app
 import test_allocation_validation as allocation_tests
 from src.integrations.business_central_reader import BusinessCentralReadClient
-from src.models import Approval, ReplenishmentRun
+from src.models import Approval, PurchaseOrderDispatch, PurchaseOrderDispatchAttempt, ReplenishmentRun
 from src.planning import PlanningError, load_planning
 from src.replenishment import run_scheduled
 from test_allocation_validation import _store_snapshot
@@ -100,6 +100,57 @@ def test_proposes_the_shortfall_from_live_stock_sales_and_open_and_draft_orders(
     [repeat] = _evaluate(client)["results"]
     assert (repeat["outcome"], repeat["approval_id"]) == ("already_open", approval.id)
     assert len(_approvals(sessions)) == 1
+
+
+def test_a_larger_shortage_replaces_the_pending_proposal(api, planning):
+    client, sessions = api
+    _store_snapshot(sessions, _bc(stock="10"))
+    [first] = _evaluate(client)["results"]
+
+    _store_snapshot(sessions, _bc(stock="10", sales=[_sale(quantity=500)]), age=timedelta(minutes=4))
+    [second] = _evaluate(client)["results"]
+
+    assert (first["quantity"], second["outcome"], second["quantity"]) == (40, "proposed", 540)
+    assert "Replaces the pending proposal for 40 units" in second["message"]
+    statuses = {approval.id: approval.status for approval in _approvals(sessions)}
+    assert statuses == {first["approval_id"]: "superseded", second["approval_id"]: "pending"}
+    old = client.post(f"/api/approvals/{first['approval_id']}/decision", json={"decision": "approved"})
+    assert old.status_code == 409
+
+    # A smaller need keeps the pending proposal.
+    _store_snapshot(sessions, _bc(stock="10"), age=timedelta(minutes=3))
+    assert _evaluate(client)["results"][0]["outcome"] == "already_open"
+
+
+def test_a_sent_draft_that_no_longer_covers_demand_is_flagged(api, planning):
+    client, sessions = api
+    _store_snapshot(sessions, _bc(stock="10"))
+    [first] = _evaluate(client)["results"]
+    client.post(f"/api/approvals/{first['approval_id']}/decision", json={"decision": "approved"})
+
+    [held] = _evaluate(client)["results"]
+    assert (held["outcome"], held["attention"]) == ("already_open", False)
+
+    _store_snapshot(sessions, _bc(stock="10", sales=[_sale(quantity=100)]), age=timedelta(minutes=4))
+    [grown] = _evaluate(client)["results"]
+    assert (grown["outcome"], grown["attention"]) == ("already_open", True)
+    assert "is too small: 140 are needed" in grown["message"]
+
+    with sessions() as db:
+        dispatch = db.get(PurchaseOrderDispatch, first["approval_id"])
+        dispatch.status = "created"
+        db.add(PurchaseOrderDispatchAttempt(approval_id=dispatch.approval_id, started_by="approver"))
+        db.commit()
+    # Read after the draft PO was created.
+    _store_snapshot(
+        sessions, _bc(stock="10", drafts=[_po_line(quantity=40)], sales=[_sale(quantity=100)]),
+        age=timedelta(seconds=-1),
+    )
+
+    [result] = _evaluate(client)["results"]
+
+    assert (result["outcome"], result["quantity"], result["attention"]) == ("already_open", 100, True)
+    assert "100 more are needed" in result["message"]
 
 
 def test_rejection_is_respected_for_the_cooldown(api, planning, monkeypatch):

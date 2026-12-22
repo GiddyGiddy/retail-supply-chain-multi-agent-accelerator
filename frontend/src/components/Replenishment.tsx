@@ -12,13 +12,20 @@ interface ReplenishmentReport {
     quantity: number | null;
     message: string;
     source?: "planning_file" | "business_central";
+    attention?: boolean;
   }[];
 }
 
 interface ReplenishmentStatus {
   scheduled: boolean;
   interval_hours: number;
-  last_run: { status: string; finished_at: string | null; report: ReplenishmentReport | null } | null;
+  change_triggered?: boolean;
+  last_run: {
+    trigger?: "schedule" | "bc_change";
+    status: string;
+    finished_at: string | null;
+    report: ReplenishmentReport | null;
+  } | null;
 }
 
 function Results({ report }: { report: ReplenishmentReport }) {
@@ -97,13 +104,17 @@ export function Replenishment({ account, onEvaluated }: { account: AccountInfo |
       {schedule && (
         <p className="muted">
           {schedule.scheduled ? `Scheduled every ${schedule.interval_hours} hour(s).` : "Scheduled runs are off."}
-          {lastRun && ` Last scheduled run: ${lastRun.status}${lastRun.finished_at
-            ? ` at ${new Date(lastRun.finished_at).toLocaleString()}` : ""}.`}
+          {schedule.change_triggered && " Also runs after Business Central changes."}
+          {lastRun && ` Last automatic run${lastRun.trigger === "bc_change" ? " (after a change)" : ""}: ${lastRun.status}${
+            lastRun.finished_at ? ` at ${new Date(lastRun.finished_at).toLocaleString()}` : ""}.`}
         </p>
       )}
+      {lastRun?.report?.results.filter((result) => result.attention).map((result) => (
+        <p className="error" role="status" key={result.sku}>{result.sku}: {result.message}</p>
+      ))}
       {lastRun?.report && (
         <details>
-          <summary>Last scheduled results</summary>
+          <summary>Last automatic results</summary>
           <Results report={lastRun.report} />
         </details>
       )}
