@@ -2,8 +2,10 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+import src.app as api_app
 import test_allocation_validation as allocation_tests
 from src.external_context import collection_scope
+from src.integrations.business_central_reader import OpenPurchaseOrders
 from src.models import ExternalContextLiveRun
 from test_allocation_validation import FakeResolver, _snapshot, _store_snapshot, _submit, _validate
 
@@ -152,6 +154,22 @@ def test_mixed_units_and_outdated_validation_are_not_netted(api):
     report = _report(client)
     assert report["items"] == []
     assert "not_validated_against_latest_snapshot" in {line["reason"] for line in report["skipped"]}
+
+
+def test_a_new_sync_revalidates_manifests_without_a_manual_step(api, monkeypatch):
+    client, sessions = _prepare(api, _bc([]))
+    _track(sessions, ocean=20)
+    latest = _bc([_sale("SO-1", "SKU-4401", 250, 12)])
+    monkeypatch.setattr(
+        api_app, "_read_sandbox_open_purchase_orders", lambda config: OpenPurchaseOrders.model_validate(latest),
+    )
+    monkeypatch.setattr(api_app, "_with_demand", lambda config, result: result)
+
+    assert client.post("/api/sandbox/purchase-order-snapshots").status_code == 201
+
+    report = _report(client)
+    assert "not_validated_against_latest_snapshot" not in {line["reason"] for line in report["skipped"]}
+    assert report["items"][0]["at_risk"] is True
 
 
 def test_missing_demand_or_snapshot_is_unavailable(api):

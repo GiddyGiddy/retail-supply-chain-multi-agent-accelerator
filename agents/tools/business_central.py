@@ -24,6 +24,7 @@ TOKEN_URL = "https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token"
 SCOPE = f"{API_HOST}/.default"
 
 _CODE = re.compile(r"^[A-Za-z0-9._\-/ ]{1,20}$")
+_UNIT = re.compile(r"^[^\x00-\x1f\x7f]{1,10}$")
 _GUID = re.compile(r"^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$")
 _ENV = re.compile(r"^[A-Za-z0-9_\-]{1,40}$")
 _RETRY_STATUSES = {429, 502, 503, 504}
@@ -84,6 +85,14 @@ def _code(value: Any, label: str) -> str:
     text = str(value or "").strip()
     if not _CODE.match(text):
         raise ValueError(f"{label} '{text[:25]}' is not a valid Business Central code")
+    return text
+
+
+def _unit_code(value: Any) -> str:
+    """Unit codes are localised (for example "STÜCK") and only ever sent in a JSON body."""
+    text = str(value or "").strip()
+    if not _UNIT.match(text):
+        raise ValueError(f"unit of measure '{text[:15]}' is not a valid Business Central code")
     return text
 
 
@@ -321,7 +330,7 @@ class BusinessCentralClient:
                 }
                 if line.get("unit_of_measure"):
                     # Without this BC applies the item's purchasing unit to the quantity.
-                    line_body["unitOfMeasureCode"] = _code(line["unit_of_measure"], "unit of measure")
+                    line_body["unitOfMeasureCode"] = _unit_code(line["unit_of_measure"])
                 if location_code:
                     line_body["locationCode"] = location_code
                 self._request("POST", f"purchaseOrders({order_id})/purchaseOrderLines", json=line_body)

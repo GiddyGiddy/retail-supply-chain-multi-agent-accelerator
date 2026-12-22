@@ -229,6 +229,12 @@ def _sync_snapshot(db: Session) -> SyncedPurchaseOrders:
         db.rollback()
         logger.error("Could not persist Business Central purchase order snapshot")
         raise HTTPException(status_code=503, detail="Could not persist purchase order snapshot") from error
+    # Verification is tied to one snapshot, so a new one would otherwise silence delay impact.
+    try:
+        validate_allocations(db, manifest_scope_from_env())
+    except (ManifestConfigError, SQLAlchemyError):
+        db.rollback()
+        logger.error("Could not revalidate shipment manifests against the new snapshot")
     return response
 
 

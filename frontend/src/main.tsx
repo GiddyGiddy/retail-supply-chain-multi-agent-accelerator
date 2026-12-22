@@ -4,6 +4,7 @@ import { MsalProvider, useMsal } from "@azure/msal-react";
 import { msalInstance } from "./auth";
 import { ApprovalQueue } from "./pages/ApprovalQueue";
 import { Dashboard } from "./pages/Dashboard";
+import { Manifests } from "./pages/Manifests";
 import "./styles.css";
 
 interface AppProps {
@@ -16,7 +17,9 @@ interface AppProps {
 function App({ account, onSignIn, onSignOut, authError }: AppProps) {
   const page = window.location.pathname === "/approvals"
     ? <ApprovalQueue account={account} />
-    : <Dashboard account={account} />;
+    : window.location.pathname === "/manifests"
+      ? <Manifests account={account} />
+      : <Dashboard account={account} />;
   return (
     <>
       <header className="topbar">
@@ -27,6 +30,7 @@ function App({ account, onSignIn, onSignOut, authError }: AppProps) {
         <nav className="main-nav" aria-label="Main navigation">
           <a href="/" aria-current={window.location.pathname === "/" ? "page" : undefined}>Dashboard</a>
           <a href="/approvals" aria-current={window.location.pathname === "/approvals" ? "page" : undefined}>Approval queue</a>
+          <a href="/manifests" aria-current={window.location.pathname === "/manifests" ? "page" : undefined}>Manifests</a>
         </nav>
         <div className="account">
           {account ? (

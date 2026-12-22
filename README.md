@@ -196,16 +196,19 @@ set `IM Planning Read`) used by
 [replenishment](#replenishment-from-business-central).
 
 The AL compiles against the BC 29.0 symbols with `CodeCop` and
-`PerTenantExtensionCop`; it has **not been published or run**. Replace the
-placeholder publisher, and verify the target sandbox supports the specified
-versions and that the ID range is free. The app ID is part of the extension's
-identity; do not change it after deployment without planning a data migration.
+`PerTenantExtensionCop`, and has been published to the project sandbox, where the
+planning page was read successfully. The ASN allocation table and page are not
+used yet. The app ID is part of the extension's identity; do not change it after
+deployment without planning a data migration. Open `business-central-extension/`
+as its own VS Code folder to publish it.
 
 ### Shipment manifests (allocation claims)
 
 Suppliers, forwarders or 3PLs describe which PO lines and quantities are in which
-container or parcel. An approver submits these with
-`POST /api/shipment-manifests` (`GET` lists the latest revision of each). Two
+container or parcel. An approver submits these on the dashboard's **Manifests**
+page (`/manifests`), or with `POST /api/shipment-manifests` (`GET` lists the
+latest revision of each). The page also revises, cancels, resolves and validates
+them and shows why a row is unverified. Two
 formats are accepted: a nested JSON document (one shipment, many containers or
 parcels) or flat CSV with the columns `allocation_id, po_number, po_line_no,
 item_sku, gtin, allocated_qty, uom, transport_mode, carrier_scac,
@@ -273,10 +276,22 @@ act on them, both approver-only and both read-only toward providers and BC:
    rows until they are validated again.
 
 "Verified" means the declaration is consistent with BC and matches exactly one
-tracked shipment. It does **not** mean the goods were physically loaded, and it
-is a snapshot in time: run validation again after new BC data, resolutions or
-manifests. Verified rows feed the delay impact check below, and the
-earlier `shipment_allocation_candidates` table is not populated by this flow.
+tracked shipment (a DHL number is accepted as its own reference without a lookup
+until tracking reads it). It does **not** mean the goods were physically loaded,
+and it is a snapshot in time. Every saved BC snapshot, including a scheduled one,
+revalidates current manifests automatically.
+
+While tracking collection is enabled (`EXTERNAL_CONTEXT_ENABLED=true`), a
+successful lookup older than half of `ALLOCATION_MAX_AGE_HOURS` is repeated at
+the start of the next weather and shipment slot, at most 50 per slot, and the
+manifests are revalidated. Rows whose PO line is received or gone are left alone,
+and rows that never resolved still need a manual resolve. This adds about two
+lookup calls per shipment per day with the defaults. A failed call (credentials,
+provider or network) keeps the earlier result, which still expires on its
+original time; a definite answer such as `not_found` replaces it. Without
+collection, or with an interval close to the maximum age, resolve again yourself.
+Verified rows feed the delay impact check below, and the earlier
+`shipment_allocation_candidates` table is not populated by this flow.
 
 ### Shipment delay impact
 
@@ -286,8 +301,9 @@ result:
 
 1. **Load open PO lines**, which also saves company-wide item stock and unshipped
    sales lines.
-2. Submit and resolve a shipment manifest, then validate it against that
-   snapshot. Validate again after every new snapshot.
+2. On the **Manifests** page, submit a shipment manifest and choose **Resolve and
+   validate**. Later snapshots revalidate it automatically, and tracking
+   collection repeats the lookup before it expires.
 3. Wait for a tracking collection that covers the resolved shipments.
 
 For each verified line, the latest current carrier date replaces BC's expected
@@ -393,9 +409,11 @@ permissions do not grant them. An environment name alone does not prove a
 sandbox. This implementation cannot read another target without changing the
 approved sandbox verification policy.
 
-The result contains item lines from API orders with status `Open` and
-`fullyReceived=false`, including fully received lines on partially received
-orders. It shows ordered and received quantities separately without deriving
+The result contains item lines from API orders with status `Open` that still have
+a line with less received than ordered, including the fully received lines of
+those orders. The API's `fullyReceived` and `fullyShipped` header flags are not
+used: they were observed as true on unreleased orders with nothing received or
+shipped. It shows ordered and received quantities separately without deriving
 outstanding quantities. Location and variant IDs may be unset. The reader
 follows BC pagination, rejects unsafe or repeated links, and fails rather than
 returning a partial result if a page or validation fails. Reads span multiple
