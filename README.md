@@ -188,12 +188,18 @@ observation time. Reservation and outbound-demand fields (for example
 `allocatedQuantity`) are rejected by the contract because reserved stock is not
 the quantity aboard a shipment. The extension contains no insert path, HTTP
 calls or ERP updates: **how the logistics source populates the table is not yet
-defined**, and nothing is ingested by this application. The AL has **not been
-compiled** (this needs BC symbols from a connected environment) or deployed.
-Replace the placeholder publisher, and verify the target sandbox supports the
-specified versions and that the ID range is free. The app ID is part of the
-extension's identity; do not change it after deployment without planning a data
-migration.
+defined**, and nothing is ingested by this application.
+
+The extension also publishes a read-only item planning page
+(`inventarmind/planning/v1.0`, entity set `itemPlanningParameters`, permission
+set `IM Planning Read`) used by
+[replenishment](#replenishment-from-business-central).
+
+The AL compiles against the BC 29.0 symbols with `CodeCop` and
+`PerTenantExtensionCop`; it has **not been published or run**. Replace the
+placeholder publisher, and verify the target sandbox supports the specified
+versions and that the ID range is free. The app ID is part of the extension's
+identity; do not change it after deployment without planning a data migration.
 
 ### Shipment manifests (allocation claims)
 
@@ -312,24 +318,38 @@ that permits reads, and that OpenWeather's five-day forecast is sufficient witho
 
 ### Replenishment from Business Central
 
-The standard API does not expose safety stock, lead time or an item's vendor, so
-you maintain them in a planning file. Copy
+The standard API does not expose safety stock, lead time or an item's vendor.
+There are two sources, and they can be combined.
+
+**Item cards (recommended).** Publish `business-central-extension/`, grant the
+read app the `IM Planning Read` permission set and set
+`BC_PLANNING_API_ENABLED=true`. An inventory item is planned when it has a
+**Vendor No.** and a reorder point or safety stock. Lead time comes from the item
+vendor, then the item, then the vendor card; minimum order quantity, order
+multiple and last direct cost come from the item. A card is skipped, with a
+reason, if it is not replenished by purchase, is blocked, has no lead time or
+cost, or its vendor uses a foreign currency. Only one vendor is considered and no
+demand forecast is read. Stockkeeping units are ignored.
+
+**Planning file.** Copy
 [planning.example.json](./planning.example.json) to `planning.json` (ignored by
-git), replace the values and set `REPLENISHMENT_PLANNING_FILE` to its path. In a
-container the file must be mounted, for example as a Compose volume or a
-Container Apps secret volume. Quantities are in the item's base unit, each SKU
-appears once, and `weekly_demand` (default 0) is an optional forecast.
+git), replace the values and set `REPLENISHMENT_PLANNING_FILE` to its path. A
+file entry replaces the whole item card for that SKU, and can add several
+vendors, a `weekly_demand` forecast or a foreign-currency price. In a container
+the file must be mounted, for example as a Compose volume or a Container Apps
+secret volume. Quantities are in the item's base unit and each SKU appears once.
 
 **Evaluate replenishment** (`POST /api/replenishment/evaluate`, approver only)
 uses the latest saved snapshot, so load open PO lines first. For each planned
 item:
 
-- reorder point = safety stock + the larger of forecast demand and open sales
-  orders, both over the longest vendor lead time;
+- required = the larger of the item's reorder point and safety stock plus the
+  larger of forecast demand and open sales orders, over the longest vendor lead
+  time;
 - available = company-wide stock + released and unreleased purchase orders due
   within that time;
-- any shortfall becomes a pending proposal with the ranked vendor. Automated runs
-  use no LLM.
+- any shortfall, raised to the minimum order quantity and order multiple,
+  becomes a pending proposal with the ranked vendor. Automated runs use no LLM.
 
 An item is skipped, with a reason, if it is blocked or missing, uses a unit other
 than the base unit, or has an open purchase line without an expected receipt

@@ -147,7 +147,10 @@ def build_snapshot(
     committed = _due_by(state.get("committed_demand", []), horizon)
     lead_time_demand = round(round(daily_demand, 2) * lead_time_days)
     # Open orders consume the forecast, so take the larger of the two rather than adding them.
-    reorder_point = safety_stock + max(lead_time_demand, committed)
+    # An item's own reorder point is a floor, as it already allows for lead-time demand.
+    reorder_point = max(
+        state.get("item_reorder_point", 0), safety_stock + max(lead_time_demand, committed)
+    )
 
     return InventorySnapshot(
         sku=sku,

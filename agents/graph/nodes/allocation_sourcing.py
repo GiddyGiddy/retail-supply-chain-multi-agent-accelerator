@@ -1,5 +1,6 @@
 from collections.abc import Callable
 import json
+import math
 import os
 from typing import Any, Literal
 
@@ -86,6 +87,7 @@ class VendorOption(BaseModel):
     delivery_cost: float = Field(default=0, ge=0)
     lead_time_days: float = Field(ge=0)
     min_order_quantity: int = Field(default=1, ge=1)
+    order_multiple: int = Field(default=1, ge=1)
     on_time_rate: float = Field(default=0.9, ge=0, le=1)
 
 
@@ -142,7 +144,7 @@ def _vendor_candidates(options: list[VendorOption], sku: str, deficit: int) -> l
     for o in options:
         if not (o.approved and sku in o.approved_skus):
             continue
-        quantity = max(deficit, o.min_order_quantity)
+        quantity = math.ceil(max(deficit, o.min_order_quantity) / o.order_multiple) * o.order_multiple
         candidates.append(
             Candidate(
                 strategy="VENDOR_PO",
