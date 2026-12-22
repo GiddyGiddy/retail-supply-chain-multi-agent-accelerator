@@ -319,6 +319,9 @@ class BusinessCentralClient:
                     "quantity": quantity,
                     "directUnitCost": cost,
                 }
+                if line.get("unit_of_measure"):
+                    # Without this BC applies the item's purchasing unit to the quantity.
+                    line_body["unitOfMeasureCode"] = _code(line["unit_of_measure"], "unit of measure")
                 if location_code:
                     line_body["locationCode"] = location_code
                 self._request("POST", f"purchaseOrders({order_id})/purchaseOrderLines", json=line_body)

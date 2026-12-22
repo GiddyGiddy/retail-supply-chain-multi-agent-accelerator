@@ -368,6 +368,12 @@ def test_demand_read_keeps_only_unshipped_lines_for_open_po_items(monkeypatch):
                 {"number": "SKU-1", "inventory": 7, "baseUnitOfMeasureCode": "PCS"},
                 {"number": "OTHER", "inventory": 1},
             ]})
+        if request.url.path.endswith("/purchaseOrders"):
+            return httpx.Response(200, json={"value": [
+                _order(status="Draft"), _order(LINE1, status="Open"), _order(LINE2, "Draft", fully_received=True),
+            ]})
+        if request.url.path.endswith(f"/purchaseOrders({PO})/purchaseOrderLines"):
+            return httpx.Response(200, json={"value": [_line(), _line(LINE2, lineObjectNumber="OTHER")]})
         if request.url.path.endswith("/salesOrders"):
             return httpx.Response(200, json={"value": [
                 {"id": PO, "number": "SO-1", "fullyShipped": False},
@@ -380,6 +386,8 @@ def test_demand_read_keeps_only_unshipped_lines_for_open_po_items(monkeypatch):
 
     with BusinessCentralReadClient(_config(), transport=httpx.MockTransport(handle)) as client:
         demand = client.read_demand({"SKU-1"})
+    assert demand.requested_items == ["SKU-1"]
+    assert [(line.item_number, line.quantity) for line in demand.unreleased_receipts] == [("SKU-1", Decimal("10.5"))]
     assert [(item.number, item.inventory) for item in demand.items] == [("SKU-1", Decimal("7"))]
     assert [(line.order_number, line.quantity, line.shipped_quantity) for line in demand.sales_lines] == [
         ("SO-1", Decimal("10"), Decimal("4")),

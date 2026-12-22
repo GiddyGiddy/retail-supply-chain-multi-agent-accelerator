@@ -35,6 +35,7 @@ class POLine(BaseModel):
     sku: str
     quantity: int = Field(gt=0)
     unit_price: float = Field(ge=0)
+    unit_of_measure: str | None = None
 
     @property
     def amount(self) -> float:
@@ -70,7 +71,10 @@ def build_po_draft(state: SupplyChainState) -> PurchaseOrderDraft:
         ship_to_warehouse_id=state.get("warehouse_id"),
         currency=state.get("cost_currency", "USD"),
         requested_delivery_date=delivery,
-        lines=[POLine(sku=state["sku"], quantity=state["reorder_quantity"], unit_price=state["unit_cost"])],
+        lines=[POLine(
+            sku=state["sku"], quantity=state["reorder_quantity"], unit_price=state["unit_cost"],
+            unit_of_measure=state.get("unit_of_measure"),
+        )],
     )
 
 
@@ -254,7 +258,8 @@ def build_proposal(
 
     po = build_po_draft(state)
     mapping: dict[str, Any] = {"po_mapping_source": "deterministic", "po_mapping_overrides": []}
-    active_mapper = mapper or (map_po_with_llm if os.getenv("OPENAI_API_KEY") else None)
+    default_mapper = map_po_with_llm if os.getenv("OPENAI_API_KEY") and not state.get("deterministic") else None
+    active_mapper = mapper or default_mapper
     if active_mapper:
         try:
             po, overrides = reconcile_mapping(active_mapper(state, po), po)

@@ -142,8 +142,9 @@ def orchestrator_node(state: SupplyChainState) -> SupplyChainState:
     if "plan" not in state:
         command = state.get("command") or DEFAULT_COMMAND
         try:
-            plan = _plan_with_llm(command)
-            planner_source = "llm" if os.getenv("OPENAI_API_KEY") else "deterministic"
+            deterministic = state.get("deterministic", False)
+            plan = _fallback_plan(command) if deterministic else _plan_with_llm(command)
+            planner_source = "llm" if os.getenv("OPENAI_API_KEY") and not deterministic else "deterministic"
         except (OpenAIError, json.JSONDecodeError, ValidationError, ValueError) as error:
             logger.warning("Orchestrator planner failed; using deterministic plan: %s", error)
             plan = _fallback_plan(command)

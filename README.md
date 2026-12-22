@@ -43,8 +43,9 @@ Proposals wait in the approval queue; nothing is written to the ERP without huma
 A run with no deficit creates no approval. Only one proposal per SKU and warehouse
 can be open: pending, approved and still within its expected arrival date, or with
 an uncertain dispatch outcome. Reject a pending proposal to replace it. Failed runs
-held for review do not block new proposals. The workflow does not yet read incoming
-supply or open orders from Business Central.
+held for review do not block new proposals. The **Run supervisor workflow** button
+still uses demo inputs; live data goes through
+[replenishment from Business Central](#replenishment-from-business-central).
 
 ### Known gaps
 
@@ -309,6 +310,41 @@ been made yet; use the summaries to confirm the real payloads match the
 documented assumptions (for example the DHL response shape, the Terminal49 plan
 that permits reads, and that OpenWeather's five-day forecast is sufficient without alerts).
 
+### Replenishment from Business Central
+
+The standard API does not expose safety stock, lead time or an item's vendor, so
+you maintain them in a planning file. Copy
+[planning.example.json](./planning.example.json) to `planning.json` (ignored by
+git), replace the values and set `REPLENISHMENT_PLANNING_FILE` to its path. In a
+container the file must be mounted, for example as a Compose volume or a
+Container Apps secret volume. Quantities are in the item's base unit, each SKU
+appears once, and `weekly_demand` (default 0) is an optional forecast.
+
+**Evaluate replenishment** (`POST /api/replenishment/evaluate`, approver only)
+uses the latest saved snapshot, so load open PO lines first. For each planned
+item:
+
+- reorder point = safety stock + the larger of forecast demand and open sales
+  orders, both over the longest vendor lead time;
+- available = company-wide stock + released and unreleased purchase orders due
+  within that time;
+- any shortfall becomes a pending proposal with the ranked vendor. Automated runs
+  use no LLM.
+
+An item is skipped, with a reason, if it is blocked or missing, uses a unit other
+than the base unit, or has an open purchase line without an expected receipt
+date. No new proposal is made while one is open for the SKU, or for
+`REPLENISHMENT_REJECTION_COOLDOWN_DAYS` (default 7) after one is rejected. An
+abandoned draft purchase order still counts as incoming, so delete stale drafts.
+
+Set `REPLENISHMENT_ENABLED=true` to sync and evaluate every
+`REPLENISHMENT_INTERVAL_HOURS` (default 6, 1-24). It needs the read-only settings
+below and, like all reads here, works only against the pinned sandbox. A slot is
+attempted once; `GET /api/replenishment/status` and the dashboard show the last
+result. The schedule only creates proposals. Dispatching them is a standard
+dispatch, with the flags and pinned target described under
+[sandbox dispatch](#sandbox-dispatch-and-recovery).
+
 ### Read-only sandbox purchase orders
 
 The dashboard's **Load open PO lines** button calls
@@ -345,10 +381,11 @@ follows BC pagination, rejects unsafe or repeated links, and fails rather than
 returning a partial result if a page or validation fails. Reads span multiple
 requests and are not an atomic snapshot. The reader does not match results to
 shipments, weather or trends, and they do not alter agent decisions. No live BC
-read is made until an authorized user requests it.
-The sync also reads item stock and unshipped sales lines for the items on those
-purchase lines. If that part fails, the purchase lines are still saved and
-`demand_error` states why.
+read is made until an authorized user requests it or scheduled replenishment is
+enabled.
+The sync also reads item stock, unshipped sales lines and unreleased purchase
+orders for the items on open purchase lines and in the planning file. If that
+part fails, the purchase lines are still saved and `demand_error` states why.
 Saved snapshots include their retrieval time and BC header and line ETags when
 provided; missing ETags remain null. Each successful synchronization creates a
 new database snapshot, including empty results. Failed reads do not replace or

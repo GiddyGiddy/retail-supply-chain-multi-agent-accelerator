@@ -3,6 +3,8 @@ from typing import Any, TypedDict
 
 class SupplyChainState(TypedDict, total=False):
     command: str
+    deterministic: bool
+    unit_of_measure: str
     external_context: dict[str, Any]
     sku: str
     on_hand: int

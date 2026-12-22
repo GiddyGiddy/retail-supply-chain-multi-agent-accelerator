@@ -124,6 +124,7 @@ class _Item(BaseModel):
     number: str = Field(min_length=1)
     inventory: Decimal
     base_unit: str | None = Field(default=None, alias="baseUnitOfMeasureCode")
+    blocked: StrictBool = False
 
 
 class _SalesOrder(BaseModel):
@@ -150,6 +151,7 @@ class ItemStockView(BaseModel):
     number: str
     inventory: Decimal
     base_unit: str | None
+    blocked: bool = False
 
 
 class SalesLineView(BaseModel):
@@ -165,10 +167,12 @@ class SalesLineView(BaseModel):
 
 
 class DemandSnapshot(BaseModel):
-    """Company-wide stock and unshipped sales lines for the items on open purchase lines."""
+    """Company-wide stock, unshipped sales and unreleased purchases for the requested items."""
 
     items: list[ItemStockView]
     sales_lines: list[SalesLineView]
+    requested_items: list[str] = Field(default_factory=list)
+    unreleased_receipts: list[PurchaseOrderLineView] = Field(default_factory=list)
 
 
 class OpenPurchaseOrders(BaseModel):
@@ -259,9 +263,18 @@ class BusinessCentralReadClient:
         try:
             items = [
                 _Item.model_validate(raw)
-                for raw in self._pages("items", token, fields="number,inventory,baseUnitOfMeasureCode")
+                for raw in self._pages("items", token, fields="number,inventory,baseUnitOfMeasureCode,blocked")
                 if raw.get("number") in item_numbers
             ]
+            unreleased_receipts = []
+            # Draft orders are not yet "open", but ignoring them would order the same goods twice.
+            for raw in self._pages("purchaseOrders", token, fields="id,number,status,fullyReceived"):
+                order = _Order.model_validate(raw)
+                if order.status == "Open" or order.fully_received:
+                    continue
+                unreleased_receipts.extend(
+                    line for line in self._item_lines(order.id, token) if line.item_number in item_numbers
+                )
             headers = self._pages("salesOrders", token, fields="id,number,fullyShipped")
             orders = [_SalesOrder.model_validate(raw) for raw in headers]
             unshipped = [order for order in orders if not order.fully_shipped]
@@ -289,6 +302,7 @@ class BusinessCentralReadClient:
             raise BusinessCentralReadError("Business Central returned invalid stock or sales data") from error
         return DemandSnapshot(
             items=[ItemStockView(**item.model_dump()) for item in items], sales_lines=sales_lines,
+            requested_items=sorted(item_numbers), unreleased_receipts=unreleased_receipts,
         )
 
     def list_open_item_orders(self) -> OpenPurchaseOrders:
@@ -308,30 +322,7 @@ class BusinessCentralReadClient:
                 seen_orders.add(order.id)
                 if order.status != "Open" or order.fully_received:
                     continue
-                lines = []
-                seen_lines: set[UUID] = set()
-                for raw_line in self._pages(
-                    f"purchaseOrders({order.id})/purchaseOrderLines", token,
-                    fields=(
-                        "id,documentId,sequence,lineType,lineObjectNumber,itemId,itemVariantId,locationId,"
-                        "unitOfMeasureCode,quantity,receivedQuantity,expectedReceiptDate"
-                    ),
-                ):
-                    if raw_line.get("lineType") != "Item":
-                        if not isinstance(raw_line.get("lineType"), str):
-                            raise BusinessCentralReadError("Business Central returned a line without a type")
-                        continue
-                    line = _Line.model_validate(raw_line)
-                    if line.document_id != order.id or line.id in seen_lines:
-                        raise BusinessCentralReadError("Business Central returned an ambiguous purchase order line")
-                    seen_lines.add(line.id)
-                    lines.append(PurchaseOrderLineView(
-                        id=line.id, sequence=line.sequence, item_number=line.item_number, item_id=line.item_id,
-                        item_variant_id=line.item_variant_id, location_id=line.location_id,
-                        unit_of_measure=line.unit_of_measure, quantity=line.quantity,
-                        received_quantity=line.received_quantity,
-                        expected_receipt_date=line.expected_receipt_date, etag=line.etag,
-                    ))
+                lines = self._item_lines(order.id, token)
                 if lines:
                     orders.append(PurchaseOrderView(
                         id=order.id, number=order.number, status=order.status,
@@ -344,3 +335,30 @@ class BusinessCentralReadClient:
             fetched_at=datetime.now(timezone.utc),
             orders=orders,
         )
+
+    def _item_lines(self, order_id: UUID, token: str) -> list[PurchaseOrderLineView]:
+        lines = []
+        seen_lines: set[UUID] = set()
+        for raw_line in self._pages(
+            f"purchaseOrders({order_id})/purchaseOrderLines", token,
+            fields=(
+                "id,documentId,sequence,lineType,lineObjectNumber,itemId,itemVariantId,locationId,"
+                "unitOfMeasureCode,quantity,receivedQuantity,expectedReceiptDate"
+            ),
+        ):
+            if raw_line.get("lineType") != "Item":
+                if not isinstance(raw_line.get("lineType"), str):
+                    raise BusinessCentralReadError("Business Central returned a line without a type")
+                continue
+            line = _Line.model_validate(raw_line)
+            if line.document_id != order_id or line.id in seen_lines:
+                raise BusinessCentralReadError("Business Central returned an ambiguous purchase order line")
+            seen_lines.add(line.id)
+            lines.append(PurchaseOrderLineView(
+                id=line.id, sequence=line.sequence, item_number=line.item_number, item_id=line.item_id,
+                item_variant_id=line.item_variant_id, location_id=line.location_id,
+                unit_of_measure=line.unit_of_measure, quantity=line.quantity,
+                received_quantity=line.received_quantity,
+                expected_receipt_date=line.expected_receipt_date, etag=line.etag,
+            ))
+        return lines

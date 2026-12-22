@@ -1,0 +1,20 @@
+{
+  "items": [
+    {
+      "sku": "1000",
+      "safety_stock": 10,
+      "weekly_demand": 0,
+      "currency": "EUR",
+      "vendors": [
+        {
+          "vendor_id": "V00010",
+          "unit_cost": 5.0,
+          "lead_time_days": 14,
+          "min_order_quantity": 1,
+          "delivery_cost": 0,
+          "on_time_rate": 0.9
+        }
+      ]
+    }
+  ]
+}

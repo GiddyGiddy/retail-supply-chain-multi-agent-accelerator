@@ -37,41 +37,46 @@ builder.add_edge("procurement_vendor", "orchestrator")
 builder.add_edge("human_approval_hold", END)
 supply_chain_graph = builder.compile()
 
+DEMO_INPUTS: SupplyChainState = {
+    "sku": "DEMO-COFFEE-001",
+    "on_hand": 24,
+    "weekly_demand": 42,
+    "lead_time_days": 14,
+    "warehouse_id": "DEMO-DC-01",
+    "transfer_options": [
+        {
+            "source_warehouse_id": "DEMO-DC-02",
+            "available_surplus": 10,
+            "unit_cost": 4.0,
+            "shipping_cost": 30.0,
+            "lead_time_days": 2,
+            "distance_miles": 100,
+        }
+    ],
+    "vendor_options": [
+        {
+            "vendor_id": "DEMO-VENDOR-A",
+            "approved": True,
+            "approved_skus": ["DEMO-COFFEE-001"],
+            "unit_cost": 3.5,
+            "delivery_cost": 15.0,
+            "lead_time_days": 7,
+            "on_time_rate": 0.95,
+        }
+    ],
+}
+
 
 def run_supply_chain_workflow(
-    command: str | None = None, *, external_context: dict | None = None
+    command: str | None = None, *, external_context: dict | None = None, inputs: SupplyChainState | None = None
 ) -> SupplyChainState:
+    """Run the graph on the supplied facts, or on the built-in demo facts when none are given."""
     return supply_chain_graph.invoke(
         {
             "command": command or "Create a replenishment recommendation for the supplied inventory.",
             "external_context": external_context or {
                 "status": "unavailable", "reason": "External context was not provided", "sources": []
             },
-            "sku": "DEMO-COFFEE-001",
-            "on_hand": 24,
-            "weekly_demand": 42,
-            "lead_time_days": 14,
-            "warehouse_id": "DEMO-DC-01",
-            "transfer_options": [
-                {
-                    "source_warehouse_id": "DEMO-DC-02",
-                    "available_surplus": 10,
-                    "unit_cost": 4.0,
-                    "shipping_cost": 30.0,
-                    "lead_time_days": 2,
-                    "distance_miles": 100,
-                }
-            ],
-            "vendor_options": [
-                {
-                    "vendor_id": "DEMO-VENDOR-A",
-                    "approved": True,
-                    "approved_skus": ["DEMO-COFFEE-001"],
-                    "unit_cost": 3.5,
-                    "delivery_cost": 15.0,
-                    "lead_time_days": 7,
-                    "on_time_rate": 0.95,
-                }
-            ],
+            **(DEMO_INPUTS if inputs is None else inputs),
         }
     )
