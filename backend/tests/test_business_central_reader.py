@@ -351,6 +351,63 @@ def snapshot_api(monkeypatch):
         engine.dispose()
 
 
+def test_demand_read_keeps_only_unshipped_lines_for_open_po_items(monkeypatch):
+    monkeypatch.delenv("BC_CLIENT_ID", raising=False)
+
+    def sale(item, quantity, shipped):
+        return {"documentId": PO, "sequence": 10000, "lineType": "Item", "lineObjectNumber": item,
+                "quantity": quantity, "shippedQuantity": shipped, "unitOfMeasureCode": "PCS",
+                "shipmentDate": "2026-02-01"}
+
+    def handle(request):
+        if "oauth2" in request.url.path:
+            return httpx.Response(200, json={"access_token": "reader-token"})
+        assert request.method == "GET"
+        if request.url.path.endswith("/items"):
+            return httpx.Response(200, json={"value": [
+                {"number": "SKU-1", "inventory": 7, "baseUnitOfMeasureCode": "PCS"},
+                {"number": "OTHER", "inventory": 1},
+            ]})
+        if request.url.path.endswith("/salesOrders"):
+            return httpx.Response(200, json={"value": [
+                {"id": PO, "number": "SO-1", "fullyShipped": False},
+                {"id": LINE2, "number": "SO-2", "fullyShipped": True},
+            ]})
+        assert request.url.path.endswith(f"/salesOrders({PO})/salesOrderLines")
+        return httpx.Response(200, json={"value": [
+            sale("SKU-1", 10, 4), sale("SKU-1", 3, 3), sale("OTHER", 5, 0), {"lineType": "Comment"},
+        ]})
+
+    with BusinessCentralReadClient(_config(), transport=httpx.MockTransport(handle)) as client:
+        demand = client.read_demand({"SKU-1"})
+    assert [(item.number, item.inventory) for item in demand.items] == [("SKU-1", Decimal("7"))]
+    assert [(line.order_number, line.quantity, line.shipped_quantity) for line in demand.sales_lines] == [
+        ("SO-1", Decimal("10"), Decimal("4")),
+    ]
+
+
+def test_failed_demand_read_still_saves_purchase_lines(snapshot_api, monkeypatch):
+    client, _ = snapshot_api
+
+    def handle(request):
+        if "oauth2" in request.url.path:
+            return httpx.Response(200, json={"access_token": "reader-token"})
+        if request.url.path.endswith("/purchaseOrders"):
+            return httpx.Response(200, json={"value": [_order()]})
+        if request.url.path.endswith("/purchaseOrderLines"):
+            return httpx.Response(200, json={"value": [_line()]})
+        return httpx.Response(403)
+
+    monkeypatch.setattr(api_app, "BusinessCentralReadClient", lambda config: BusinessCentralReadClient(
+        config, transport=httpx.MockTransport(handle)
+    ))
+    response = client.post("/api/sandbox/purchase-order-snapshots")
+    assert response.status_code == 201
+    result = response.json()
+    assert result["orders"] and result["demand"] is None
+    assert result["demand_error"] == "Business Central read request failed"
+
+
 def test_sync_persists_complete_snapshot_with_versions_and_is_scoped(snapshot_api, monkeypatch):
     client, sessions = snapshot_api
 

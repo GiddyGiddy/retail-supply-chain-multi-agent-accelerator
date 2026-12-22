@@ -23,11 +23,12 @@ from src.allocation_validation import validate_allocations
 from src.auth import CurrentUser, get_current_user, require_approval_user
 from src.config.settings import settings
 from src.database import Base, engine, get_db
+from src.delay_impact import DelayImpactReport, delay_impacts
 from src.event_bus import event_bus
 from src.external_context import get_latest as latest_external_context, scheduler as external_context_scheduler
 from src.integrations.business_central_reader import (
     BusinessCentralReadClient, BusinessCentralReadConfig, BusinessCentralReadConfigError,
-    BusinessCentralReadError, OpenPurchaseOrders,
+    BusinessCentralReadError, DemandSnapshot, OpenPurchaseOrders,
 )
 from src.manifests import (
     ManifestConfigError, ManifestConflict, ManifestNotFound, current_manifests, manifest_lines,
@@ -173,6 +174,19 @@ def _read_sandbox_open_purchase_orders(config: BusinessCentralReadConfig) -> Ope
         raise HTTPException(status_code=502, detail=str(error)) from error
 
 
+def _with_demand(config: BusinessCentralReadConfig, result: OpenPurchaseOrders) -> OpenPurchaseOrders:
+    """Add stock and sales for the open PO items; a failure here never hides the PO lines."""
+    items = {line.item_number for order in result.orders for line in order.lines}
+    if not items:
+        return result.model_copy(update={"demand": DemandSnapshot(items=[], sales_lines=[])})
+    try:
+        with BusinessCentralReadClient(config) as client:
+            demand = client.read_demand(items)
+    except BusinessCentralReadError as error:
+        return result.model_copy(update={"demand_error": str(error)})
+    return result.model_copy(update={"demand": demand})
+
+
 @app.get("/api/sandbox/open-purchase-orders", response_model=OpenPurchaseOrders)
 def list_sandbox_open_purchase_orders(
     _: Annotated[CurrentUser, Depends(require_approval_user)],
@@ -186,7 +200,7 @@ def sync_sandbox_purchase_orders(
     db: Annotated[Session, Depends(get_db)],
 ) -> SyncedPurchaseOrders:
     config = BusinessCentralReadConfig.from_env()
-    result = _read_sandbox_open_purchase_orders(config)
+    result = _with_demand(config, _read_sandbox_open_purchase_orders(config))
     snapshot = BusinessCentralOrderSnapshot(
         tenant_id=str(UUID(config.tenant_id)), environment=config.environment,
         company_id=str(result.company_id), fetched_at=result.fetched_at,
@@ -346,6 +360,21 @@ def resolve_shipment_manifest(
         db.rollback()
         logger.error("Could not record shipment resolutions")
         raise HTTPException(status_code=503, detail="Could not record resolutions") from error
+
+
+@app.get("/api/delay-impacts", response_model=DelayImpactReport)
+def list_delay_impacts(
+    _: Annotated[CurrentUser, Depends(require_approval_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> DelayImpactReport:
+    """Read saved BC, manifest and tracking data only; no provider or ERP call is made."""
+    try:
+        return delay_impacts(db, manifest_scope_from_env(), latest_external_context(db))
+    except ManifestConfigError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except SQLAlchemyError as error:
+        logger.error("Could not assess shipment delay impact")
+        raise HTTPException(status_code=503, detail="Could not assess delay impact") from error
 
 
 @app.post("/api/external-context/reports", status_code=status.HTTP_201_CREATED)

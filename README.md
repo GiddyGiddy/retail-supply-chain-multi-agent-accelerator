@@ -143,17 +143,21 @@ providers are called:
 
 An interrupted or failed attempt is not automatically retried within its slot
 or day, and the dashboard reports that collection as unavailable. The latest
-completed run of each schedule is merged on the dashboard. An empty or invalid
-scope disables collection. Provider credentials and scope
+completed run of each schedule is merged on the dashboard. Resolved shipments
+from current manifests are tracked automatically, after any configured
+`shipments` and within the same limit of 20; rows whose PO line is received are
+dropped, and a newly resolved shipment is picked up at the next weather and
+shipment slot. `EXTERNAL_CONTEXT_SCOPE` may be empty when manifests are the only
+source. An invalid scope disables collection. Provider credentials
 must be configured before enabling; no actor runs are started by default.
 Google Trends values are relative search interest, not units of demand.
 The actor's sampling, rescaling, truncation and availability must be evaluated
 before operational use.
 
-There is **no authoritative shipment-to-PO-line mapping configured**:
-shipment events remain unmatched, and neither a PO nor item quantities are
-asserted to be affected. A Business Central PO record alone does not establish
-which shipment contains its lines.
+Collected shipment events remain unmatched on their own, and no provider claim
+about an affected PO is trusted. A Business Central PO record alone does not
+establish which shipment contains its lines; only a verified manifest line does,
+and that is what the [delay impact](#shipment-delay-impact) check uses.
 
 The shipment mapping foundation defines an **unverified allocation candidate**
 with BC tenant, environment, company, PO and line identifiers; shipment and
@@ -264,8 +268,33 @@ act on them, both approver-only and both read-only toward providers and BC:
 "Verified" means the declaration is consistent with BC and matches exactly one
 tracked shipment. It does **not** mean the goods were physically loaded, and it
 is a snapshot in time: run validation again after new BC data, resolutions or
-manifests. Nothing yet uses verified rows to produce PO advisories, and the
+manifests. Verified rows feed the delay impact check below, and the
 earlier `shipment_allocation_candidates` table is not populated by this flow.
+
+### Shipment delay impact
+
+The dashboard's **Check delay impact** button calls `GET /api/delay-impacts`
+(approver only). It reads saved data and makes no provider or ERP call. To get a
+result:
+
+1. **Load open PO lines**, which also saves company-wide item stock and unshipped
+   sales lines.
+2. Submit and resolve a shipment manifest, then validate it against that
+   snapshot. Validate again after every new snapshot.
+3. Wait for a tracking collection that covers the resolved shipments.
+
+For each verified line, the latest current carrier date replaces BC's expected
+receipt date when it is later. Terminal49 dates get `DELAY_INBOUND_BUFFER_DAYS`
+added (default 3, 0-30). Stock, receipts and sales are replayed in date order
+with and without the delay, and only the extra shortfall is reported. Lines
+that cannot be assessed are listed with a reason, so an empty result does not
+mean there is no risk.
+
+Limits: stock is not split by location; open sales orders are the only demand
+(no forecast, safety stock, reservations or production); only released purchase
+orders are counted as supply; and items whose purchase or sales lines use a unit
+other than the base unit are not assessed. Nothing is written to Business
+Central and no proposal is created.
 
 #### Live provider check
 
@@ -293,7 +322,8 @@ is enabled. This reader is disabled by default and does not use or change the
 draft dispatch write flags.
 
 To enable it, provision a **separate** Entra application with only the required
-Business Central read permissions and register it in the target company.
+Business Central read permissions (purchase orders, and items and sales orders
+for delay impact) and register it in the target company.
 Supply `BC_READ_CLIENT_ID` and `BC_READ_CLIENT_SECRET` through secure
 configuration, and set `BC_READ_ENABLED=true`. The reader uses `BC_TENANT_ID`,
 `BC_COMPANY_ID` and `BC_ENVIRONMENT` for the target; it refuses to reuse
@@ -313,16 +343,19 @@ orders. It shows ordered and received quantities separately without deriving
 outstanding quantities. Location and variant IDs may be unset. The reader
 follows BC pagination, rejects unsafe or repeated links, and fails rather than
 returning a partial result if a page or validation fails. Reads span multiple
-requests and are not an atomic snapshot. Results are not matched to shipments,
-weather or trends and do not alter agent decisions. No live BC read is made
-until an authorized user requests it.
+requests and are not an atomic snapshot. The reader does not match results to
+shipments, weather or trends, and they do not alter agent decisions. No live BC
+read is made until an authorized user requests it.
+The sync also reads item stock and unshipped sales lines for the items on those
+purchase lines. If that part fails, the purchase lines are still saved and
+`demand_error` states why.
 Saved snapshots include their retrieval time and BC header and line ETags when
 provided; missing ETags remain null. Each successful synchronization creates a
 new database snapshot, including empty results. Failed reads do not replace or
 return an earlier snapshot as a successful read. Snapshots are retained until
 removed under the deployment's data-retention policy; no automatic cleanup is
 implemented. The standard API does not expose a verified outstanding-quantity
-field, and no outstanding amount is calculated.
+field; the reader saves none, and delay impact derives ordered minus received.
 
 To summarize an unstructured report, an approver must first sanitize it and
 explicitly authorize sending it to the configured OpenAI provider. Set

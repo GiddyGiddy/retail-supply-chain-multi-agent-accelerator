@@ -60,7 +60,7 @@ def _decimal(value: Any) -> Decimal | None:
     return number if number.is_finite() else None
 
 
-def _latest_snapshot(db: Session, scope: ManifestScope) -> BusinessCentralOrderSnapshot | None:
+def latest_snapshot(db: Session, scope: ManifestScope) -> BusinessCentralOrderSnapshot | None:
     return db.scalar(
         select(BusinessCentralOrderSnapshot)
         .where(
@@ -127,7 +127,7 @@ def validate_allocations(db: Session, scope: ManifestScope, *, now: datetime | N
     """Re-evaluate every manifest row in scope against the latest saved BC snapshot."""
     now = now or datetime.now(timezone.utc)
     age, aliases = max_age(), unit_aliases()
-    snapshot = _latest_snapshot(db, scope)
+    snapshot = latest_snapshot(db, scope)
     fetched = _aware(snapshot.fetched_at) if snapshot else None
     snapshot_ok = snapshot is not None and fetched is not None and now - fetched <= age
     index = _index(snapshot)

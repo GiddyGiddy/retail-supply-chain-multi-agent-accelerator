@@ -1,0 +1,44 @@
+import { expect, test } from "@playwright/test";
+
+const api = "http://127.0.0.1:19876/api";
+const cors = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  "Access-Control-Allow-Headers": "content-type",
+};
+
+test("delay impact shows affected orders and says what was not assessed", async ({ page }) => {
+  await page.route(`${api}/**`, async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    const others = {
+      "/api/approvals": [], "/api/agents": [], "/api/external-context": { status: "unavailable", sources: [] },
+    };
+    const json = path !== "/api/delay-impacts" ? others[path] ?? {} : {
+      status: "ok", reason: null, snapshot_fetched_at: "2026-12-01T08:00:00Z", inbound_buffer_days: 3,
+      items: [{
+        item_number: "SKU-4401", unit: "PCS", on_hand: "100", at_risk: true, first_short_date: "2026-12-12",
+        delay_short_quantity: "130", already_short_quantity: "30", covered_again_on: "2026-12-23",
+        late_lines: [{
+          po_number: "PO-2026-1042", po_line_no: 10000, quantity: "300", expected_date: "2026-12-10",
+          revised_date: "2026-12-23", carrier_eta: "2026-12-20", shipment_provider: "terminal49",
+          shipment_reference: "02b1bd6f", source_name: "VEND", manifest_id: "M-1", revision: 1,
+        }],
+        affected_sales: [{ order_number: "SO-1001", line_no: 10000, due_date: "2026-12-12", short_quantity: "130" }],
+        warnings: [],
+      }],
+      skipped: [{ po_number: "PO-2026-1045", po_line_no: 10000, item_number: "SKU-9912", reason: "no_current_eta" }],
+      caveats: ["Stock is company-wide."],
+    };
+    await route.fulfill({ status: 200, headers: cors, json });
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Check delay impact" }).click();
+
+  await expect(page.getByRole("heading", { name: "SKU-4401: short 130 PCS from 2026-12-12" })).toBeVisible();
+  await expect(page.getByText("SO-1001 line 10000, due 2026-12-12: 130 PCS short")).toBeVisible();
+  await expect(page.getByText("1 manifest line(s) could not be assessed.")).toBeVisible();
+  if (process.env.SCREENSHOT_PATH) {
+    await page.getByRole("button", { name: "Check delay impact" }).locator("xpath=ancestor::section")
+      .screenshot({ path: process.env.SCREENSHOT_PATH });
+  }
+});
