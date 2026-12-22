@@ -593,15 +593,20 @@ docs/                      Solution architecture diagram
 
 ## Azure deployment
 
-1. **Terraform** (from `infra/terraform`; copy `terraform.tfvars.example` to `terraform.tfvars`). Supply secrets through the environment, never files:
+1. **Terraform** (from `infra/terraform`; copy `terraform.tfvars.example` to `terraform.tfvars`). State is kept in Azure Storage, which locks it during changes. For a new deployment, first create a storage account and a `tfstate` container, give yourself `Storage Blob Data Contributor` on the account, and put your own values in `backend.hcl`. Keep blob versioning on and public and shared-key access off: the state contains the database password and OpenAI key.
+
+   Supply secrets through the environment, never files:
 
    ```powershell
    $env:TF_VAR_postgres_admin_password = Read-Host -MaskInput "Postgres password"
    $env:TF_VAR_openai_api_key = Read-Host -MaskInput "OpenAI API key"
-   terraform init; terraform plan; terraform apply
+   terraform init '-backend-config=backend.hcl'; terraform plan; terraform apply
    ```
 
-   State is local and contains the database password; it is gitignored. Consider a remote backend.
+   Keep the quotes: PowerShell otherwise splits the argument at the dot. Set both
+   variables on every run; an empty OpenAI key makes Terraform remove that secret.
+   For an existing deployment both are in Key Vault (`openai-api-key`, and the
+   password inside `database-url`).
 
    Terraform refuses to destroy the Key Vault (`prevent_destroy`), so a full
    `terraform destroy` stops with an error. Before removing that guard, check the

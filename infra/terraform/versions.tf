@@ -1,5 +1,9 @@
 terraform {
   required_version = ">= 1.6.0"
+
+  # Remote state with locking; the values are per deployment, in backend.hcl.
+  backend "azurerm" {}
+
   required_providers {
     azurerm = {
       source  = "hashicorp/azurerm"
