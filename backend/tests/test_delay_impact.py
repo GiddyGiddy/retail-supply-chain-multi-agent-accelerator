@@ -1,11 +1,13 @@
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
+import test_allocation_validation as allocation_tests
 from src.external_context import collection_scope
 from src.models import ExternalContextLiveRun
-from test_allocation_validation import FakeResolver, _snapshot, _store_snapshot, _submit, _validate, api  # noqa: F401
+from test_allocation_validation import FakeResolver, _snapshot, _store_snapshot, _submit, _validate
 
+api = allocation_tests.api
 TODAY = datetime.now(timezone.utc).date()
 AFTERSHIP = "0b02015fc7fd4f3c8d5490cece4d124d"
 
