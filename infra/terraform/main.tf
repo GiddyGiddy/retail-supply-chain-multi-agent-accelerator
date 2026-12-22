@@ -162,6 +162,11 @@ resource "azurerm_key_vault" "main" {
   soft_delete_retention_days = 7
   purge_protection_enabled   = false
   tags                       = var.tags
+
+  lifecycle {
+    # Secrets this configuration does not manage are stored here too.
+    prevent_destroy = true
+  }
 }
 
 resource "azurerm_role_assignment" "deployer_secrets_officer" {

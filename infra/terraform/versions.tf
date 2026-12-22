@@ -13,7 +13,12 @@ terraform {
 }
 
 provider "azurerm" {
-  features {}
+  features {
+    key_vault {
+      # The vault also holds secrets of another project; a deleted vault must stay recoverable.
+      purge_soft_delete_on_destroy = false
+    }
+  }
   subscription_id = var.subscription_id
   # Providers were registered manually; don't try to register them again.
   resource_provider_registrations = "none"
