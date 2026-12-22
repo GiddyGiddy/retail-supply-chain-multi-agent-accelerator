@@ -15,7 +15,7 @@ InventarMind is deployed to Azure (resource group `rg-inventarmind`, Sweden Cent
 | Events | Event Hubs Kafka endpoint, Entra-only (SASL OAUTHBEARER via managed identity) |
 | Secrets | Key Vault (`database-url`, `openai-api-key`), read by managed identity |
 | CI/CD | GitHub Actions with OIDC builds images, pushes to ACR, updates the Container Apps |
-| ERP | Business Central sandbox: live reads, replenishment every 6 hours and approved draft POs; standard dispatch disabled |
+| ERP | Business Central sandbox: live reads, replenishment after changes and every 6 hours, approved draft POs; standard dispatch disabled |
 
 ## Solution Architecture
 
@@ -51,8 +51,8 @@ still uses demo inputs; live data goes through
 ### Known gaps
 
 - Approving a vendor proposal records a held PO handoff; automatic dispatch is not enabled.
-- Business Central change notifications are built but off until
-  [configured](#business-central-change-notifications).
+- Database snapshots are never cleaned up, and change notifications add one per
+  triggered run.
 - Live OpenAI calls are untested; the planner is active only once `openai-api-key` exists in Key Vault.
 - Vendor email sending and acknowledgement checks are placeholders.
 - `infra/k8s` is an unused alternative to Container Apps.
@@ -595,6 +595,10 @@ docs/                      Solution architecture diagram
    ```
 
    State is local and contains the database password; it is gitignored. Consider a remote backend.
+
+   Terraform refuses to destroy the Key Vault (`prevent_destroy`), so a full
+   `terraform destroy` stops with an error. Before removing that guard, check the
+   vault for secrets this configuration does not manage.
 
    For live Business Central, store the purchasing, reader and verifier client
    secrets in Key Vault, then set `bc_sandbox_verifier`, `bc_reader`,
