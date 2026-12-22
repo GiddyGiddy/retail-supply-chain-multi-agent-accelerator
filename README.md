@@ -34,11 +34,17 @@ InventarMind is deployed to Azure (resource group `rg-inventarmind`, Sweden Cent
 | Node | LLM? | Role |
 | --- | --- | --- |
 | Orchestrator | Optional (OpenAI `o3`) | Decomposes the objective, routes tasks, retries twice then escalates to a human |
-| Demand & Inventory | No | Deterministic stockout deficit = max(0, safety - on_hand) |
+| Demand & Inventory | No | Deterministic deficit = max(0, reorder point - (on hand + incoming due within lead time)); reorder point = safety stock + the larger of forecast lead-time demand and open orders |
 | Allocation & Sourcing | Optional | Deterministic transfer/vendor ranking; the LLM can only lower supplier reliability |
 | Procurement & Vendor | Optional | Builds a draft proposal and an unsent vendor email; Python verifies optional LLM mapping |
 
 Proposals wait in the approval queue; nothing is written to the ERP without human approval.
+
+A run with no deficit creates no approval. Only one proposal per SKU and warehouse
+can be open: pending, approved and still within its expected arrival date, or with
+an uncertain dispatch outcome. Reject a pending proposal to replace it. Failed runs
+held for review do not block new proposals. The workflow does not yet read incoming
+supply or open orders from Business Central.
 
 ### Known gaps
 
@@ -346,6 +352,11 @@ Dispatch is a separate, authenticated approver action. It requires valid
 Business Central configuration, `BC_WRITES_ENABLED=true` and
 `BC_DISPATCH_ENABLED=true`. Standard proposals also require
 `BC_STANDARD_DISPATCH_ENABLED=true`; all three flags default to false.
+Standard proposals are also refused unless `BC_PRODUCTION_TENANT_ID`,
+`BC_PRODUCTION_ENVIRONMENT` and `BC_PRODUCTION_COMPANY_ID` are all set and match
+`BC_TENANT_ID`, `BC_ENVIRONMENT` and `BC_COMPANY_ID`. This is a configuration
+interlock; it does not confirm the environment type with Microsoft.
+`BC_ENVIRONMENT` has no default.
 The workflow uses demo data and is not suitable for real orders. 
 
 Set `SANDBOX_PROPOSALS_ENABLED=true` to offer a fixed test proposal. This deployment enables sandbox testing and keeps standard

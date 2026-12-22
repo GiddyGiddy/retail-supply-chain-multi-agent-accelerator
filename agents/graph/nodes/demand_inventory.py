@@ -1,5 +1,5 @@
 from collections.abc import Callable, Iterable
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, ValidationError
@@ -26,12 +26,23 @@ class InventoryEvent(BaseModel):
     occurred_at: datetime | None = None
 
 
+class DatedQuantity(BaseModel):
+    """An open receipt (incoming supply) or open order (committed demand) for this SKU and warehouse."""
+
+    quantity: int = Field(gt=0)
+    due_date: date
+
+
 class InventorySnapshot(BaseModel):
     sku: str
     warehouse_id: str
     on_hand: int
     safety_stock: int
     daily_demand: float
+    incoming_due: int
+    committed_due: int
+    lead_time_demand: int
+    reorder_point: int
     absolute_deficit: int
     on_hand_source: str
     safety_stock_source: str
@@ -65,17 +76,31 @@ def forecast_daily_demand(
 
 
 def _daily_sales_from_events(events: list[InventoryEvent]) -> list[float]:
-    by_day: dict[Any, float] = {}
+    """Daily sales over the observed period, counting days without a sale as zero."""
+    by_day: dict[date, float] = {}
+    observed: list[date] = []
     for event in events:
-        if event.event_type == "sale" and event.occurred_at is not None:
-            day = event.occurred_at.date()
+        if event.occurred_at is None:
+            continue
+        day = event.occurred_at.date()
+        observed.append(day)
+        if event.event_type == "sale":
             by_day[day] = by_day.get(day, 0.0) + event.quantity
-    return [by_day[day] for day in sorted(by_day)]
+    if not by_day:
+        return []
+    first, last = min(observed), max(observed)
+    return [by_day.get(first + timedelta(days=n), 0.0) for n in range((last - first).days + 1)]
 
 
-def calculate_deficit(on_hand: int, safety_stock: int) -> int:
-    """Absolute volumetric deficit: e.g. 10 on hand, safety line 50 -> 40."""
-    return max(0, safety_stock - on_hand)
+def _due_by(rows: list[dict[str, Any]], horizon: date) -> int:
+    # Invalid rows raise: silently dropping an open receipt would cause a duplicate order.
+    parsed = [DatedQuantity.model_validate(row) for row in rows]
+    return sum(row.quantity for row in parsed if row.due_date <= horizon)
+
+
+def calculate_deficit(available_supply: int, reorder_point: int) -> int:
+    """Units needed to lift on-hand plus usable incoming supply back to the reorder point."""
+    return max(0, reorder_point - available_supply)
 
 
 def build_snapshot(
@@ -116,13 +141,25 @@ def build_snapshot(
         safety_stock = round(daily_demand * DEFAULT_SAFETY_DAYS)
         safety_source = f"derived_{DEFAULT_SAFETY_DAYS}_days_of_demand"
 
+    lead_time_days = state.get("lead_time_days", 0)
+    horizon = date.today() + timedelta(days=lead_time_days)
+    incoming = _due_by(state.get("incoming_supply", []), horizon)
+    committed = _due_by(state.get("committed_demand", []), horizon)
+    lead_time_demand = round(round(daily_demand, 2) * lead_time_days)
+    # Open orders consume the forecast, so take the larger of the two rather than adding them.
+    reorder_point = safety_stock + max(lead_time_demand, committed)
+
     return InventorySnapshot(
         sku=sku,
         warehouse_id=warehouse_id,
         on_hand=on_hand,
         safety_stock=safety_stock,
         daily_demand=round(daily_demand, 2),
-        absolute_deficit=calculate_deficit(on_hand, safety_stock),
+        incoming_due=incoming,
+        committed_due=committed,
+        lead_time_demand=lead_time_demand,
+        reorder_point=reorder_point,
+        absolute_deficit=calculate_deficit(on_hand + incoming, reorder_point),
         on_hand_source=on_hand_source,
         safety_stock_source=safety_source,
         demand_source=demand_source,
@@ -151,17 +188,15 @@ def assess_inventory(
         stock_lookup=stock_lookup or _optional(get_stock_balance),
         threshold_lookup=threshold_lookup or _optional(get_safety_threshold),
     )
-    lead_time_days = state.get("lead_time_days", 0)
-    lead_time_demand = round(snapshot.daily_demand * lead_time_days)
     return {
         "on_hand": snapshot.on_hand,
         "safety_stock": snapshot.safety_stock,
         "calculated_deficit": snapshot.absolute_deficit,
         "inventory_analysis": snapshot.model_dump(),
         "summary": (
-            f"{snapshot.sku} has {snapshot.on_hand} units on hand against a safety line of "
-            f"{snapshot.safety_stock} ({snapshot.safety_stock_source}), a deficit of "
-            f"{snapshot.absolute_deficit} units; estimated lead-time demand is "
-            f"{lead_time_demand} units."
+            f"{snapshot.sku} has {snapshot.on_hand} units on hand and {snapshot.incoming_due} due in, "
+            f"against a reorder point of {snapshot.reorder_point} (safety stock {snapshot.safety_stock}, "
+            f"{snapshot.safety_stock_source}; lead-time forecast {snapshot.lead_time_demand}; open orders "
+            f"{snapshot.committed_due}), a deficit of {snapshot.absolute_deficit} units."
         ),
     }

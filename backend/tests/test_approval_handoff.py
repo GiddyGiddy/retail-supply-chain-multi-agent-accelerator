@@ -542,12 +542,83 @@ def prepare_dispatch(api, monkeypatch, currency="USD"):
     monkeypatch.setenv("BC_DISPATCH_ENABLED", "true")
     monkeypatch.setenv("BC_STANDARD_DISPATCH_ENABLED", "true")
     monkeypatch.setattr(purchase_order_dispatch, "settings", SimpleNamespace(auth_enabled=True))
+    for name, value in PRODUCTION_TARGET.items():
+        monkeypatch.setenv(f"BC_PRODUCTION_{name.upper()}", value)
     monkeypatch.setattr(purchase_order_dispatch.BusinessCentralConfig, "from_env", lambda: type(
-        "Config", (), {"validate": lambda self: None},
+        "Config", (), {**PRODUCTION_TARGET, "tenant_id": PRODUCTION_TARGET["tenant_id"].upper(),
+                       "validate": lambda self: None},
     )())
     return client, sessions, approval_id
 
 
+PRODUCTION_TARGET = {
+    "tenant_id": "aaaaaaaa-1111-4111-8111-111111111111",
+    "environment": "Production",
+    "company_id": "bbbbbbbb-2222-4222-8222-222222222222",
+}
+
+
+@pytest.mark.parametrize("name,value", [
+    ("BC_PRODUCTION_TENANT_ID", None),
+    ("BC_PRODUCTION_ENVIRONMENT", None),
+    ("BC_PRODUCTION_COMPANY_ID", None),
+    ("BC_PRODUCTION_ENVIRONMENT", "Other"),
+])
+def test_standard_dispatch_requires_the_pinned_production_target(api, monkeypatch, name, value):
+    client, sessions, approval_id = prepare_dispatch(api, monkeypatch)
+    if value is None:
+        monkeypatch.delenv(name)
+    else:
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(
+        purchase_order_dispatch, "BusinessCentralClient",
+        lambda *args: pytest.fail("An unpinned target must never be contacted"),
+    )
+    response = client.post(f"/api/approvals/{approval_id}/dispatch")
+    assert response.status_code == 503
+    assert "pinned production target" in response.json()["detail"]
+    with sessions() as db:
+        assert db.get(PurchaseOrderDispatch, approval_id).status == "held"
+
+
+def test_agent_run_does_not_duplicate_an_open_proposal(api, monkeypatch):
+    client, sessions, _ = api
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    first = client.post("/api/agents/runs", json={"command": "Replenish"})
+    assert first.status_code == 201
+    approval_id = first.json()["approval"]["id"]
+
+    def assert_blocked(state):
+        repeat = client.post("/api/agents/runs", json={"command": "Replenish"})
+        assert repeat.status_code == 200, state
+        assert repeat.json()["created"] is False
+        assert repeat.json()["approval"]["id"] == approval_id
+
+    assert_blocked("pending")
+    client.post(f"/api/approvals/{approval_id}/decision", json={"decision": "approved"})
+    assert_blocked("approved, due in the future")
+    with sessions() as db:
+        approval = db.get(Approval, approval_id)
+        approval.payload = {**approval.payload, "po_draft": {"requested_delivery_date": "2000-01-01"}}
+        db.get(PurchaseOrderDispatch, approval_id).status = "needs_review"
+        db.commit()
+    assert_blocked("uncertain outcome")
+    with sessions() as db:
+        db.get(PurchaseOrderDispatch, approval_id).status = "created"
+        db.commit()
+    assert client.post("/api/agents/runs", json={"command": "Replenish"}).status_code == 201
+
+
+def test_agent_run_without_a_deficit_creates_no_approval(api, monkeypatch):
+    client, sessions, _ = api
+    monkeypatch.setattr("src.app.run_supply_chain_workflow", lambda *args, **kwargs: {
+        "requires_human_approval": False, "summary": "No order is needed.",
+    })
+    response = client.post("/api/agents/runs", json={"command": "Replenish"})
+    assert response.status_code == 200
+    assert response.json() == {"approval": None, "created": False, "message": "No order is needed."}
+    with sessions() as db:
+        assert db.scalars(select(Approval)).all() == []
 @pytest.mark.parametrize("flag", [None, "false", "invalid"])
 def test_standard_dispatch_is_fail_closed_when_not_explicitly_enabled(api, monkeypatch, flag):
     client, sessions, approval_id = prepare_dispatch(api, monkeypatch)

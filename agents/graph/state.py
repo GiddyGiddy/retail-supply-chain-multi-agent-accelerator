@@ -10,6 +10,8 @@ class SupplyChainState(TypedDict, total=False):
     lead_time_days: int
     warehouse_id: str
     safety_stock: int
+    incoming_supply: list[dict[str, Any]]
+    committed_demand: list[dict[str, Any]]
     calculated_deficit: int
     inventory_events: list[dict[str, Any]]
     inventory_analysis: dict[str, Any]

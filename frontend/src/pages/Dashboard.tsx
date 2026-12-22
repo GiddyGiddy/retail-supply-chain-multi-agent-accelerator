@@ -69,11 +69,11 @@ export function Dashboard({ account }: DashboardProps) {
   async function startAgentRun() {
     setNotice("");
     try {
-      await apiRequest("/api/agents/runs", account, {
+      const result = await apiRequest<{ created: boolean; message: string }>("/api/agents/runs", account, {
         method: "POST",
         body: JSON.stringify({ command }),
       });
-      setNotice("Agent proposal created and added to the approval queue.");
+      setNotice(result.created ? "Agent proposal created and added to the approval queue." : result.message);
       await refresh();
     } catch (reason) {
       setNotice(reason instanceof Error ? reason.message : "Agent run failed.");

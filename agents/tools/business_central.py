@@ -39,7 +39,7 @@ class BusinessCentralConfig:
     client_id: str
     client_secret: str
     company_id: str
-    environment: str = "production"
+    environment: str = ""
     local_currency: str = "USD"
     writes_enabled: bool = False
 
@@ -51,7 +51,7 @@ class BusinessCentralConfig:
             client_id=env.get("BC_CLIENT_ID", ""),
             client_secret=env.get("BC_CLIENT_SECRET", ""),
             company_id=env.get("BC_COMPANY_ID", ""),
-            environment=env.get("BC_ENVIRONMENT", "production"),
+            environment=env.get("BC_ENVIRONMENT", ""),
             local_currency=env.get("BC_LOCAL_CURRENCY", "USD"),
             writes_enabled=env.get("BC_WRITES_ENABLED", "false").strip().lower() in {"1", "true", "yes"},
         )
@@ -66,6 +66,7 @@ class BusinessCentralConfig:
                 ("BC_CLIENT_ID", self.client_id),
                 ("BC_CLIENT_SECRET", self.client_secret),
                 ("BC_COMPANY_ID", self.company_id),
+                ("BC_ENVIRONMENT", self.environment),
             )
             if not value
         ]

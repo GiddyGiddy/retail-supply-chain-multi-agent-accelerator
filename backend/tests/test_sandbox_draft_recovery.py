@@ -71,6 +71,7 @@ def adapter(fake):
     config = BusinessCentralConfig(
         tenant_id="11111111-1111-1111-1111-111111111111", company_id="22222222-2222-2222-2222-222222222222",
         client_id="client", client_secret="secret", local_currency="EUR", writes_enabled=True,
+        environment="production",
     )
     return BusinessCentralClient(config, transport=httpx.MockTransport(fake), sleep=lambda _: None)
 

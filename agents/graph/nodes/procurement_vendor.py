@@ -232,6 +232,13 @@ def build_proposal(
     *,
     mapper: Callable[[SupplyChainState, PurchaseOrderDraft], CreateBusinessCentralPOInput] | None = None,
 ) -> SupplyChainState:
+    if state.get("sourcing_strategy") == "NONE":
+        return {
+            "title": f"No replenishment needed: {state['sku']}",
+            "summary": f"{state.get('summary', '')} No order is needed.",
+            "requires_human_approval": False,
+            "po_lifecycle_status": "NO_PO_REQUIRED",
+        }
     source = state.get("selected_vendor_id") or state.get("selected_source_warehouse_id")
     quantity = state.get("reorder_quantity", 0)
     via = f" via {state['sourcing_strategy']} from {source}" if source else ""

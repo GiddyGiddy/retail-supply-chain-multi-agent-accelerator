@@ -99,4 +99,6 @@ class AgentInfo(BaseModel):
 
 
 class AgentRunResponse(BaseModel):
-    approval: ApprovalResponse
+    approval: ApprovalResponse | None = None
+    created: bool = True
+    message: str = ""

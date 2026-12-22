@@ -36,6 +36,7 @@ from src.manifests import (
 from src.models import (
     Approval, BusinessCentralOrderSnapshot, ExternalContextReport, PurchaseOrderDispatch, ShipmentManifestLine as ManifestLine,
 )
+from src.open_proposals import find_open_proposal, lock_item_location
 from src.purchase_order_dispatch import dispatch_held_order, reconcile_sandbox_order, recover_sandbox_draft
 from src.sandbox_proposal import build_sandbox_proposal, sandbox_proposals_enabled
 from src.sandbox_target import SandboxVerificationError, SandboxVerifierCredentials, verify_sandbox_target
@@ -497,6 +498,7 @@ def create_sandbox_proposal(
 
 @app.post("/api/agents/runs", response_model=AgentRunResponse, status_code=status.HTTP_201_CREATED)
 def run_agent(
+    response: Response,
     _: Annotated[CurrentUser, Depends(get_current_user)],
     db: Annotated[Session, Depends(get_db)],
     request: AgentRunRequest | None = None,
@@ -505,6 +507,23 @@ def run_agent(
         request.command.strip() if request else None,
         external_context=latest_external_context(db),
     )
+    if not proposal["requires_human_approval"]:
+        response.status_code = status.HTTP_200_OK
+        return AgentRunResponse(created=False, message=proposal["summary"])
+    if proposal.get("status") != "needs_human_review" and (proposal.get("reorder_quantity") or 0) > 0:
+        sku, warehouse_id = proposal["sku"], proposal.get("warehouse_id", "")
+        lock_item_location(db, sku, warehouse_id)
+        existing = find_open_proposal(db, sku, warehouse_id)
+        if existing is not None:
+            response.status_code = status.HTTP_200_OK
+            return AgentRunResponse(
+                approval=existing,
+                created=False,
+                message=(
+                    f"A proposal for {sku} at {warehouse_id} is already open ({existing.status}); "
+                    "no new one was created."
+                ),
+            )
     approval = Approval(
         title=proposal["title"],
         summary=proposal["summary"],
