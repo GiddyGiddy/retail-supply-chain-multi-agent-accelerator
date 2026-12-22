@@ -230,6 +230,20 @@ def _validated_draft(dispatch: PurchaseOrderDispatch) -> dict[str, Any]:
     return payload
 
 
+def _matches_production_target(config: BusinessCentralConfig) -> bool:
+    """Standard orders may only go to a target that was pinned separately from the connection settings."""
+    tenant, environment, company = (
+        os.getenv(name, "").strip()
+        for name in ("BC_PRODUCTION_TENANT_ID", "BC_PRODUCTION_ENVIRONMENT", "BC_PRODUCTION_COMPANY_ID")
+    )
+    return (
+        bool(tenant and environment and company)
+        and config.tenant_id.lower() == tenant.lower()
+        and config.environment == environment
+        and config.company_id.lower() == company.lower()
+    )
+
+
 def dispatch_held_order(db: Session, approval_id: str, user_subject: str) -> PurchaseOrderDispatch:
     if not settings.auth_enabled:
         raise HTTPException(
@@ -262,6 +276,11 @@ def dispatch_held_order(db: Session, approval_id: str, user_subject: str) -> Pur
         raise HTTPException(
             status_code=503,
             detail="Standard purchase order dispatch is disabled; no order was sent",
+        )
+    if not sandbox_test and not _matches_production_target(config):
+        raise HTTPException(
+            status_code=503,
+            detail="Business Central target does not match the pinned production target; no order was sent",
         )
     payload = _validated_draft(dispatch)
 

@@ -2,6 +2,8 @@ import json
 from datetime import date, timedelta
 from types import SimpleNamespace
 
+import pytest
+
 import agents.graph.nodes.orchestrator as orchestrator
 from agents.graph.nodes.allocation_sourcing import allocate_sourcing
 from agents.graph.nodes.demand_inventory import assess_inventory, forecast_daily_demand
@@ -101,13 +103,47 @@ def test_downstream_failure_retries_then_routes_to_human_review() -> None:
     assert review["requires_human_approval"] is True
 
 
-def test_deficit_is_safety_line_minus_on_hand() -> None:
+def test_deficit_covers_safety_stock_and_lead_time_demand() -> None:
     result = assess_inventory(
         {"sku": "SKU-1", "on_hand": 10, "safety_stock": 50, "weekly_demand": 14, "lead_time_days": 7}
     )
 
-    assert result["calculated_deficit"] == 40
+    assert result["calculated_deficit"] == 54
     assert result["inventory_analysis"]["safety_stock_source"] == "state"
+
+
+def test_deficit_nets_incoming_supply_and_open_orders_within_lead_time() -> None:
+    def due(days: int, quantity: int) -> dict:
+        return {"quantity": quantity, "due_date": (date.today() + timedelta(days=days)).isoformat()}
+
+    state = {"sku": "SKU-1", "on_hand": 10, "safety_stock": 50, "weekly_demand": 14, "lead_time_days": 7}
+
+    covered = assess_inventory({**state, "incoming_supply": [due(-1, 4), due(7, 50)]})
+    assert covered["calculated_deficit"] == 0
+    late = assess_inventory({**state, "incoming_supply": [due(8, 500)]})
+    assert late["calculated_deficit"] == 54
+    # Open orders consume the 14-unit forecast; only the larger figure counts.
+    assert assess_inventory({**state, "committed_demand": [due(3, 5)]})["calculated_deficit"] == 54
+    assert assess_inventory({**state, "committed_demand": [due(3, 30)]})["calculated_deficit"] == 70
+    with pytest.raises(ValueError):
+        assess_inventory({**state, "incoming_supply": [{"quantity": 50}]})
+
+
+def test_forecast_counts_days_without_sales_as_zero() -> None:
+    events = [
+        {"sku": "SKU-1", "event_type": "sale", "quantity": 30, "occurred_at": "2026-01-01T10:00:00"},
+        {"sku": "SKU-1", "event_type": "receipt", "quantity": 5, "occurred_at": "2026-01-03T10:00:00"},
+    ]
+    result = assess_inventory({"sku": "SKU-1", "on_hand": 0, "inventory_events": events})
+
+    assert result["inventory_analysis"]["daily_demand"] == round(forecast_daily_demand([30, 0, 0]), 2)
+
+
+def test_no_deficit_needs_no_approval() -> None:
+    result = build_proposal({"sku": "SKU-1", "sourcing_strategy": "NONE", "reorder_quantity": 0, "summary": "x"})
+
+    assert result["requires_human_approval"] is False
+    assert "No order is needed" in result["summary"]
 
 
 def test_event_stream_overrides_state_and_feeds_forecast() -> None:
@@ -127,7 +163,7 @@ def test_event_stream_overrides_state_and_feeds_forecast() -> None:
     assert analysis["events_processed"] == 2
     assert analysis["demand_source"] == "event_forecast"
     assert analysis["daily_demand"] == round(forecast_daily_demand([10, 30]), 2)
-    assert result["calculated_deficit"] == 38
+    assert result["calculated_deficit"] == 118
 
 
 def test_missing_sku_or_stock_data_raises() -> None:

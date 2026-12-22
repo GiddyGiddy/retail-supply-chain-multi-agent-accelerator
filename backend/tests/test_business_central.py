@@ -25,7 +25,8 @@ PAYLOAD = {
 
 def _config(**overrides) -> BusinessCentralConfig:
     values = dict(
-        tenant_id=TENANT, client_id="app", client_secret=SECRET, company_id=COMPANY, writes_enabled=True
+        tenant_id=TENANT, client_id="app", client_secret=SECRET, company_id=COMPANY, writes_enabled=True,
+        environment="production",
     )
     return BusinessCentralConfig(**{**values, **overrides})
 
