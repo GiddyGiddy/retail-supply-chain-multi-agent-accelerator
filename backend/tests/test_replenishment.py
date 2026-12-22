@@ -7,7 +7,9 @@ from sqlalchemy import select
 import src.app as api_app
 import test_allocation_validation as allocation_tests
 from src.integrations.business_central_reader import BusinessCentralReadClient
-from src.models import Approval, PurchaseOrderDispatch, PurchaseOrderDispatchAttempt, ReplenishmentRun
+from src.models import (
+    Approval, BusinessCentralOrderSnapshot, PurchaseOrderDispatch, PurchaseOrderDispatchAttempt, ReplenishmentRun,
+)
 from src.planning import PlanningError, load_planning
 from src.replenishment import run_scheduled
 from test_allocation_validation import _store_snapshot
@@ -298,11 +300,20 @@ def test_scheduled_run_syncs_planned_items_once_per_slot(api, planning, monkeypa
         config, transport=httpx.MockTransport(handle)
     ))
     now = datetime.now(timezone.utc)
+    with sessions() as db:
+        db.add(BusinessCentralOrderSnapshot(
+            id="expired", tenant_id=TENANT, environment="Sandbox", company_id=COMPANY,
+            fetched_at=now - timedelta(days=30), snapshot={},
+        ))
+        db.commit()
 
     run_scheduled(sessions, api_app._sync_and_evaluate, now=now)
     first_calls = len(calls)
     run_scheduled(sessions, api_app._sync_and_evaluate, now=now)
 
+    with sessions() as db:
+        # Saving the new snapshot removed the unused old one.
+        assert db.get(BusinessCentralOrderSnapshot, "expired") is None
     assert len(calls) == first_calls
     status = client.get("/api/replenishment/status").json()
     assert status["last_run"]["status"] == "complete"
