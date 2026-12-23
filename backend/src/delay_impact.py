@@ -128,6 +128,21 @@ def shipment_etas(context: dict[str, Any]) -> dict[tuple[str, str], date]:
     return etas
 
 
+def shipment_expiries(context: dict[str, Any]) -> dict[tuple[str, str], datetime]:
+    """How long each shipment's current observation stays valid."""
+    found: dict[tuple[str, str], datetime] = {}
+    for source in context.get("sources", []):
+        if source.get("source") not in SHIPMENT_PROVIDERS:
+            continue
+        for item in source.get("observations", []):
+            expiry = aware_time(item.get("expires_at"))
+            if item.get("status") != "available" or expiry is None:
+                continue
+            key = (item["shipment_provider"], item["shipment_reference"])
+            found[key] = max(expiry, found.get(key, expiry))
+    return found
+
+
 def _unit(value: str | None) -> str:
     return (value or "").strip().upper()
 

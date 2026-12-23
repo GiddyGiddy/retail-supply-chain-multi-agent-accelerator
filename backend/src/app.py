@@ -31,6 +31,7 @@ from src.bc_webhooks import (
 )
 from src.carrier_eta import carrier_eta_loop
 from src.config.settings import settings
+from src.decision_cards import decide, decision_card_loop, list_cards, refresh as refresh_cards
 from src.database import Base, SessionLocal, engine, get_db
 from src.delay_impact import DelayImpactReport, delay_impacts
 from src.event_bus import event_bus
@@ -45,7 +46,7 @@ from src.manifests import (
 )
 from src.models import (
     Approval, BusinessCentralOrderSnapshot, ExternalContextReport, PurchaseOrderDispatch, ReplenishmentRun,
-    ShipmentManifestLine as ManifestLine, VendorConfirmationCheck,
+    ShipmentManifestLine as ManifestLine, VendorConfirmationCheck, DecisionCard,
 )
 from src.open_proposals import find_open_proposal, lock_item_location
 from src.planning import PlanningError, load_planning, planning_path
@@ -67,6 +68,7 @@ from src.schemas import (
     AgentInfo, AgentRunRequest, AgentRunResponse, ApprovalDecision, ApprovalResponse, ApprovedExternalReport,
     PurchaseOrderDispatchResponse, PurchaseOrderReconciliationRequest, PurchaseOrderDraftRecoveryRequest,
     VendorConfirmationRequest, VendorConfirmationResponse, PackingListDraft, PackingListRequest,
+    DecisionCardResponse, DecisionRequest,
 )
 from src.packing_list import draft_manifest, pdf_text
 from src.vendor_confirmation import compare
@@ -145,6 +147,7 @@ async def lifespan(_: FastAPI):
         asyncio.create_task(subscription_loop(SessionLocal)),
         asyncio.create_task(trigger_loop(_triggered_replenishment)),
         asyncio.create_task(carrier_eta_loop(SessionLocal)),
+        asyncio.create_task(decision_card_loop(SessionLocal)),
     ]
     try:
         yield
@@ -369,6 +372,44 @@ def validate_shipment_manifests(
         db.rollback()
         logger.error("Could not validate shipment manifests")
         raise HTTPException(status_code=503, detail="Could not validate manifests") from error
+
+
+@app.get("/api/decision-cards", response_model=list[DecisionCardResponse])
+def get_decision_cards(
+    _: Annotated[CurrentUser, Depends(require_approval_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> list[DecisionCard]:
+    """Refresh the cards from saved data, then list them. No provider or Business Central call is made."""
+    try:
+        refresh_cards(db, manifest_scope_from_env(), latest_external_context(db))
+        return list_cards(db)
+    except ManifestConfigError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except SQLAlchemyError as error:
+        db.rollback()
+        logger.error("Could not refresh decision cards")
+        raise HTTPException(status_code=503, detail="Could not load decision cards") from error
+
+
+@app.post("/api/decision-cards/{card_id}/decision", response_model=DecisionCardResponse)
+def decide_card(
+    card_id: str,
+    request: DecisionRequest,
+    user: Annotated[CurrentUser, Depends(require_approval_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> DecisionCard:
+    try:
+        return decide(
+            db, card_id, request.choice, request.version, user.subject, scope=manifest_scope_from_env(),
+            context=latest_external_context(db), expedite_cost=request.expedite_cost,
+            expedite_arrival=request.expedite_arrival,
+        )
+    except ManifestConfigError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except SQLAlchemyError as error:
+        db.rollback()
+        logger.error("Could not save the decision")
+        raise HTTPException(status_code=503, detail="Could not save the decision") from error
 
 
 @app.get("/api/shipment-manifests/draft")

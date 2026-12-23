@@ -381,6 +381,28 @@ It needs version 1.2 of `business-central-extension/`. Assign `IM Carrier ETA
 Write` to the purchasing app, and `IM Carrier ETA Read` to planners who do not
 have broad permissions; without it they see empty columns.
 
+#### Decision cards
+
+When a delay causes a shortage, the dashboard shows a card for the item
+comparing four options. Approvers choose one; the choice and who made it are
+kept.
+
+| Option | Figures from | Choosing it |
+|---|---|---|
+| Wait | the delay check | records the choice |
+| Transfer | [transfer advice](#transfer-advice-between-locations) | records the choice; create the transfer order yourself |
+| Buy | item card or planning file: fastest vendor, minimum order quantity and multiple | creates a proposal in the approval queue |
+| Expedite | you: Business Central holds no expedite cost or time | records your cost and new arrival date |
+
+- A card is valid until its tracking data expires or the first short date
+  passes. It is **withdrawn only when the data shows the shortage is gone**;
+  missing or stale tracking lets it expire instead.
+- A choice is refused if the figures changed after you loaded the card.
+- After a choice, a new card appears only if the shortage grows or gets earlier.
+- Buying does not cancel the late order, so the extra stock still arrives.
+- Cards are refreshed every 10 minutes and when the dashboard loads them.
+  Nothing is sent to a planner; no one is notified.
+
 #### Live provider check
 
 `python -m agents.external_context.live_check weather|trends ...` and

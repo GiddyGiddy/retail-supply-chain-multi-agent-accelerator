@@ -34,6 +34,28 @@ class Approval(Base):
         return self.confirmations[-1] if self.confirmations else None
 
 
+class DecisionCard(Base):
+    """A choice a planner has to make about a delay-caused shortage, and what was chosen."""
+
+    __tablename__ = "decision_cards"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    item_number: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
+    # open, decided, withdrawn (shortage gone), expired (data too old), closed (decided, then gone)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="open")
+    content: Mapped[dict] = mapped_column(JSON, nullable=False)
+    version: Mapped[str] = mapped_column(String(64), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+    choice: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    decision: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    decided_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    approval_id: Mapped[str | None] = mapped_column(ForeignKey("approvals.id"), nullable=True)
+
+
 class VendorConfirmationCheck(Base):
     """What a supplier confirmed compared with the draft order. The pasted text is not stored."""
 

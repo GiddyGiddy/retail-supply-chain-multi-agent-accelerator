@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { AccountInfo } from "@azure/msal-browser";
 import { apiRequest } from "../api";
 import { AgentStatus } from "../components/AgentStatus";
+import { DecisionCards } from "../components/DecisionCards";
 import { DelayImpacts } from "../components/DelayImpacts";
 import { Replenishment } from "../components/Replenishment";
 import { SandboxPurchaseOrders } from "../components/SandboxPurchaseOrders";
@@ -108,6 +109,7 @@ export function Dashboard({ account }: DashboardProps) {
       <AgentStatus apiOnline={apiOnline} account={account} />
       <SandboxPurchaseOrders account={account} />
       <DelayImpacts account={account} />
+      <DecisionCards account={account} onProposal={() => void refresh()} />
       <Replenishment account={account} onEvaluated={() => void refresh()} />
       <section className="card">
         <p className="eyebrow">EXTERNAL CONTEXT · ADVISORY ONLY</p>
