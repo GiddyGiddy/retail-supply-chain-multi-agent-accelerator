@@ -44,3 +44,5 @@ postgres_admin_username = "supplyadmin"
 # packing_list_extraction_enabled = false
 # Stock by location for transfer advice (publish the AL extension 1.1 first).
 # location_planning_enabled = false
+# Show carrier dates on purchase order lines (publish the AL extension 1.2 first).
+# carrier_eta_enabled = false

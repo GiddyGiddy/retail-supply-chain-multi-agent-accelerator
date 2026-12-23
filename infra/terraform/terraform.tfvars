@@ -38,3 +38,4 @@ dhl_api_key_secret_name                = "dhl-api-key"
 vendor_confirmation_enabled            = true
 packing_list_extraction_enabled        = true
 location_planning_enabled              = true
+carrier_eta_enabled                    = true

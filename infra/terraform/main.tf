@@ -479,6 +479,10 @@ resource "azurerm_container_app" "api" {
         name  = "BC_LOCATION_PLANNING_ENABLED"
         value = tostring(var.location_planning_enabled)
       }
+      env {
+        name  = "BC_CARRIER_ETA_ENABLED"
+        value = tostring(var.carrier_eta_enabled)
+      }
       # Tracks only the DHL shipments named in manifests; no paid or scoped sources are enabled here.
       dynamic "env" {
         for_each = var.dhl_api_key_secret_name == null ? {} : { EXTERNAL_CONTEXT_ENABLED = "true" }
@@ -527,6 +531,13 @@ resource "azurerm_container_app" "api" {
     precondition {
       condition     = !var.location_planning_enabled || var.bc_reader != null
       error_message = "Stock by location needs the reader."
+    }
+
+    precondition {
+      condition = !var.carrier_eta_enabled || (
+        var.bc_reader != null && var.bc_purchasing_secret_name != null && var.bc_sandbox_verifier != null
+      )
+      error_message = "Carrier ETAs need the reader, the purchasing secret and the sandbox verifier."
     }
   }
 
