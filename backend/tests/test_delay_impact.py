@@ -131,6 +131,48 @@ def test_parcel_arrival_needs_no_port_buffer_and_on_time_shipments_are_silent(ap
     assert report["items"][0]["late_lines"][0]["revised_date"] == _day(11)
 
 
+def test_a_local_shortage_is_covered_from_spare_stock_elsewhere(api):
+    ids = {code: f"00000000-0000-4000-9000-0000000000{number:02}" for number, code in enumerate(
+        ("HAUPT", "OST", "WEST"), start=1,
+    )}
+    snapshot = _bc([_sale("SO-HAUPT", "SKU-4409", 90, 12)])
+    line = snapshot["orders"][0]["lines"][1]
+    line["location_id"] = ids["HAUPT"]
+    snapshot["demand"]["sales_lines"][0]["location_id"] = ids["HAUPT"]
+
+    def stock(location, quantity, in_transit=False):
+        return {"item_number": "SKU-4409", "location_code": location, "quantity": str(quantity),
+                "in_transit": in_transit}
+
+    snapshot["demand"]["locations"] = {
+        "codes": {value: code for code, value in ids.items()},
+        # OST keeps 20 as safety stock, WEST has no route, and goods in transit are nobody's to give.
+        # Stock without a location cannot be moved by a transfer order.
+        "stock": [stock("OST", 100), stock("WEST", 50), stock("TRANSIT", 500, in_transit=True), stock("", 999)],
+        "safety": [{"item_number": "SKU-4409", "location_code": "OST", "safety_stock": "20"}],
+        # An overdue transfer to HAUPT that never shipped must not count, but WEST still owes it.
+        "transfers": [{
+            "document_number": "T1", "item_number": "SKU-4409", "from_location": "WEST", "to_location": "HAUPT",
+            "outstanding_quantity": "40", "in_transit_quantity": "0",
+            "shipment_date": _day(-30), "receipt_date": _day(-28),
+        }],
+        "routes": [{"from_location": "OST", "to_location": "HAUPT", "transit_days": 3}],
+    }
+    client, sessions = _prepare(api, snapshot)
+    _track(sessions, ocean=20)
+
+    report = _report(client)
+    item = next(item for item in report["items"] if item["item_number"] == "SKU-4409")
+
+    # Company-wide stock covers the order, so only the location view shows the problem.
+    assert item["at_risk"] is False and report["locations_checked"] is True
+    [shortage] = item["local_shortages"]
+    assert (shortage["location_code"], shortage["short_quantity"], shortage["uncovered_quantity"]) == ("HAUPT", "90", "0")
+    assert [(s["from_location"], s["quantity"], s["in_time"], s["arrives"]) for s in shortage["suggestions"]] == [
+        ("OST", "80", True, _day(3)), ("WEST", "10", None, None),
+    ]
+
+
 @pytest.mark.parametrize("fresh,expected", [(True, set()), (False, {"no_current_eta"})])
 def test_stale_tracking_is_reported_as_unassessed_not_as_safe(api, fresh, expected):
     client, sessions = _prepare(api, _bc([]))

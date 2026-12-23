@@ -45,6 +45,7 @@ class BusinessCentralReadConfig:
     client_secret: str
     enabled: bool = False
     planning_api: bool = False
+    location_planning: bool = False
 
     @classmethod
     def from_env(cls) -> "BusinessCentralReadConfig":
@@ -56,6 +57,7 @@ class BusinessCentralReadConfig:
             client_secret=os.getenv("BC_READ_CLIENT_SECRET", ""),
             enabled=os.getenv("BC_READ_ENABLED", "").strip().lower() == "true",
             planning_api=os.getenv("BC_PLANNING_API_ENABLED", "").strip().lower() == "true",
+            location_planning=os.getenv("BC_LOCATION_PLANNING_ENABLED", "").strip().lower() == "true",
         )
 
     def validate(self) -> None:
@@ -200,6 +202,55 @@ class PlanningRowView(BaseModel):
     ordering_blocked: StrictBool = Field(alias="orderingBlocked")
 
 
+class LocationStockView(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, allow_inf_nan=False)
+    item_number: str = Field(alias="itemNumber")
+    location_code: str = Field(default="", alias="locationCode")
+    quantity: Decimal
+    in_transit: StrictBool = Field(default=False, alias="inTransit")
+
+
+class LocationSafetyView(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, allow_inf_nan=False)
+    item_number: str = Field(alias="itemNumber")
+    location_code: str = Field(default="", alias="locationCode")
+    safety_stock: Decimal = Field(alias="safetyStockQuantity")
+
+
+class TransferLineView(BaseModel):
+    """Quantities are in the base unit."""
+
+    model_config = ConfigDict(populate_by_name=True, allow_inf_nan=False)
+    document_number: str = Field(alias="documentNumber")
+    item_number: str = Field(alias="itemNumber")
+    from_location: str = Field(alias="fromLocationCode")
+    to_location: str = Field(alias="toLocationCode")
+    # Not yet shipped, and shipped but not yet received.
+    outstanding_quantity: Decimal = Field(alias="outstandingQuantity")
+    in_transit_quantity: Decimal = Field(alias="inTransitQuantity")
+    shipment_date: date | None = Field(default=None, alias="shipmentDate")
+    receipt_date: date | None = Field(default=None, alias="receiptDate")
+
+
+class TransferRouteView(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+    from_location: str = Field(alias="fromLocationCode")
+    to_location: str = Field(alias="toLocationCode")
+    # -1 means Business Central has no shipping time for the route.
+    transit_days: StrictInt = Field(alias="transitDays")
+
+
+class LocationSnapshot(BaseModel):
+    """Stock and movements per location. Location code "" means no location."""
+
+    # Purchase and sales lines carry location IDs; everything else uses codes.
+    codes: dict[str, str]
+    stock: list[LocationStockView]
+    safety: list[LocationSafetyView]
+    transfers: list[TransferLineView]
+    routes: list[TransferRouteView]
+
+
 class DemandSnapshot(BaseModel):
     """Company-wide stock, unshipped sales and unreleased purchases for the requested items."""
 
@@ -209,6 +260,8 @@ class DemandSnapshot(BaseModel):
     unreleased_receipts: list[PurchaseOrderLineView] = Field(default_factory=list)
     # None means the planning page was not read, which differs from "no planned items".
     planning_rows: list[PlanningRowView] | None = None
+    locations: LocationSnapshot | None = None
+    locations_error: str | None = None
 
 
 class OpenPurchaseOrders(BaseModel):
@@ -279,11 +332,13 @@ class BusinessCentralReadClient:
         return token
 
     def _pages(
-        self, path: str, token: str, *, fields: str, base: str | None = None, expand: str | None = None,
+        self, path: str, token: str, *, fields: str | None, base: str | None = None, expand: str | None = None,
     ) -> list[dict[str, Any]]:
         initial_url = f"{base or self.config.company_url}/{path}"
         expected = urlsplit(initial_url)
-        first = httpx.URL(initial_url).copy_add_param("$select", fields)
+        first = httpx.URL(initial_url)
+        if fields:
+            first = first.copy_add_param("$select", fields)
         url = str(first.copy_add_param("$expand", expand) if expand else first)
         visited: set[str] = set()
         rows: list[dict[str, Any]] = []
@@ -343,6 +398,37 @@ class BusinessCentralReadClient:
             raise BusinessCentralReadError("Business Central planned item limit reached; results are incomplete")
         return planned
 
+    def _locations(self, token: str, item_numbers: set[str]) -> LocationSnapshot:
+        """Stock and movements per location, from the extension's read-only API objects."""
+
+        def extension(path: str, model: type[BaseModel]) -> list:
+            # No $select: the rows are small and API queries differ in what they accept.
+            return [model.model_validate(raw) for raw in self._pages(
+                path, token, fields=None, base=self.config.planning_url,
+            )]
+
+        try:
+            codes = {
+                str(row["id"]).lower(): str(row["code"])
+                for row in self._pages("locations", token, fields="id,code")
+            }
+            return LocationSnapshot(
+                codes=codes,
+                stock=[row for row in extension("locationStocks", LocationStockView) if row.item_number in item_numbers],
+                safety=[
+                    row for row in extension("locationPlanningParameters", LocationSafetyView)
+                    if row.item_number in item_numbers
+                ],
+                transfers=[
+                    row for row in extension("openTransferLines", TransferLineView)
+                    if row.item_number in item_numbers
+                    and (row.outstanding_quantity > 0 or row.in_transit_quantity > 0)
+                ],
+                routes=extension("transferRouteTimes", TransferRouteView),
+            )
+        except (ValidationError, KeyError) as error:
+            raise BusinessCentralReadError("Business Central returned invalid location data") from error
+
     def read_demand(self, item_numbers: set[str]) -> DemandSnapshot:
         token = self._access_token()
         try:
@@ -388,10 +474,17 @@ class BusinessCentralReadClient:
                         ))
         except ValidationError as error:
             raise BusinessCentralReadError("Business Central returned invalid stock or sales data") from error
+        locations, locations_error = None, None
+        if self.config.location_planning:
+            try:
+                locations = self._locations(token, item_numbers)
+            except BusinessCentralReadError as error:
+                # Location data only adds advice, so its absence must not stop planning.
+                locations_error = str(error)
         return DemandSnapshot(
             items=[ItemStockView(**item.model_dump()) for item in items], sales_lines=sales_lines,
             requested_items=sorted(item_numbers), unreleased_receipts=unreleased_receipts,
-            planning_rows=planning_rows,
+            planning_rows=planning_rows, locations=locations, locations_error=locations_error,
         )
 
     def read_purchase_order(self, order_id: str) -> PurchaseOrderDetail:

@@ -24,6 +24,10 @@ test("delay impact shows affected orders and says what was not assessed", async 
           shipment_reference: "02b1bd6f", source_name: "VEND", manifest_id: "M-1", revision: 1,
         }],
         affected_sales: [{ order_number: "SO-1001", line_no: 10000, due_date: "2026-12-12", short_quantity: "130" }],
+        local_shortages: [{
+          location_code: "HAUPT", short_quantity: "90", first_short_date: "2026-12-12", uncovered_quantity: "10",
+          suggestions: [{ from_location: "OST", quantity: "80", transit_days: 3, arrives: "2026-12-05", in_time: true }],
+        }],
         warnings: [],
       }],
       skipped: [{ po_number: "PO-2026-1045", po_line_no: 10000, item_number: "SKU-9912", reason: "no_current_eta" }],
@@ -37,6 +41,8 @@ test("delay impact shows affected orders and says what was not assessed", async 
   await expect(page.getByRole("heading", { name: "SKU-4401: short 130 PCS from 2026-12-12" })).toBeVisible();
   await expect(page.getByText("SO-1001 line 10000, due 2026-12-12: 130 PCS short")).toBeVisible();
   await expect(page.getByText("1 manifest line(s) could not be assessed.")).toBeVisible();
+  await expect(page.getByText("Consider a transfer of 80 PCS from OST: 3 day(s), arrives 2026-12-05")).toBeVisible();
+  await expect(page.getByText("10 PCS cannot be covered from spare stock at another location.")).toBeVisible();
   if (process.env.SCREENSHOT_PATH) {
     await page.getByRole("button", { name: "Check delay impact" }).locator("xpath=ancestor::section")
       .screenshot({ path: process.env.SCREENSHOT_PATH });

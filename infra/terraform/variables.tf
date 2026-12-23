@@ -182,6 +182,12 @@ variable "packing_list_extraction_enabled" {
   default     = false
 }
 
+variable "location_planning_enabled" {
+  description = "Read stock by location for transfer advice. Needs version 1.1 of the AL extension published."
+  type        = bool
+  default     = false
+}
+
 variable "api_image" {
   description = "Initial API image. CI/CD replaces it after the first deployment."
   type        = string

@@ -21,9 +21,10 @@ from src.integrations.business_central_reader import (
 )
 from src.manifests import ManifestScope, current_manifests
 from src.models import ShipmentManifest, ShipmentManifestLine
+from src.netting import ZERO, Demand, dated, shortfalls
+from src.transfer_advice import LocalShortage, advise
 
 DEFAULT_BUFFER_DAYS = 3
-ZERO = Decimal(0)
 Quantity = Annotated[Decimal, PlainSerializer(lambda value: f"{value.normalize():f}", return_type=str)]
 
 CAVEATS = [
@@ -32,6 +33,12 @@ CAVEATS = [
     "Stock is company-wide, so stock at another location may hide a local shortage.",
     "Open sales orders, including unreleased ones, are served in due-date order. Forecasts, safety stock, "
     "reservations, production, returns and draft purchase orders are not modelled.",
+]
+LOCATION_CAVEATS = [
+    CAVEATS[0],
+    "Affected sales orders are worked out from company-wide stock. Local shortages and transfer advice are "
+    "worked out per location, ignoring reservations, bins and variants. Nothing creates a transfer order.",
+    CAVEATS[2],
 ]
 
 
@@ -67,6 +74,7 @@ class ItemImpact(BaseModel):
     covered_again_on: date | None
     late_lines: list[LateLine]
     affected_sales: list[AffectedSale]
+    local_shortages: list[LocalShortage] = []
     warnings: list[str]
 
 
@@ -85,14 +93,9 @@ class DelayImpactReport(BaseModel):
     inbound_buffer_days: int
     items: list[ItemImpact] = []
     skipped: list[SkippedLine] = []
+    locations_checked: bool = False
+    locations_error: str | None = None
     caveats: list[str] = CAVEATS
-
-
-class _Demand(NamedTuple):
-    due: date
-    order_number: str
-    line_no: int
-    quantity: Decimal
 
 
 class _Allocation(NamedTuple):
@@ -125,23 +128,8 @@ def shipment_etas(context: dict[str, Any]) -> dict[tuple[str, str], date]:
     return etas
 
 
-def _dated(value: date | None) -> date | None:
-    # Business Central sends 0001-01-01 for a blank date.
-    return None if value is None or value.year == 1 else value
-
-
 def _unit(value: str | None) -> str:
     return (value or "").strip().upper()
-
-
-def _shortfalls(on_hand: Decimal, supply: list[tuple[date, Decimal]], demand: list[_Demand]) -> list[Decimal]:
-    """Unmet quantity of each demand line on its due date; demand must be in due-date order."""
-    used, short = ZERO, []
-    for line in demand:
-        used += line.quantity
-        available = on_hand + sum((qty for day, qty in supply if day <= line.due), ZERO)
-        short.append(min(line.quantity, max(ZERO, used - available)))
-    return short
 
 
 def _covered_on(on_hand: Decimal, supply: list[tuple[date, Decimal]], needed: Decimal) -> date | None:
@@ -153,10 +141,18 @@ def _covered_on(on_hand: Decimal, supply: list[tuple[date, Decimal]], needed: De
     return None
 
 
-def _item_impact(
-    item: ItemStockView, po_lines: list[tuple[str, PurchaseOrderLineView]], sales: list[SalesLineView],
-    allocations: dict[str, list[_Allocation]], *, today: date, buffer_days: int,
-) -> ItemImpact | None:
+class _Supply(NamedTuple):
+    planned: list[tuple[date, Decimal]]
+    delayed: list[tuple[date, Decimal]]
+    late: list[LateLine]
+    warnings: set[str]
+
+
+def _supply(
+    po_lines: list[tuple[str, PurchaseOrderLineView]], allocations: dict[str, list[_Allocation]], *,
+    today: date, buffer_days: int,
+) -> _Supply:
+    """Open receipts by date, as Business Central expects them and with the carrier's later dates."""
     baseline: list[tuple[date, Decimal]] = []
     revised: list[tuple[date, Decimal]] = []
     late: list[LateLine] = []
@@ -165,7 +161,7 @@ def _item_impact(
         remaining = line.quantity - line.received_quantity
         if remaining <= 0:
             continue
-        expected = _dated(line.expected_receipt_date)
+        expected = dated(line.expected_receipt_date)
         if expected is not None and expected < today:
             warnings.add("Overdue open receipts without a later carrier date are assumed to arrive today.")
         planned = None if expected is None else max(expected, today)
@@ -197,14 +193,22 @@ def _item_impact(
             else:
                 baseline.append((planned, remaining))
                 revised.append((planned, remaining))
+    return _Supply(baseline, revised, late, warnings)
+
+
+def _item_impact(
+    item: ItemStockView, po_lines: list[tuple[str, PurchaseOrderLineView]], sales: list[SalesLineView],
+    allocations: dict[str, list[_Allocation]], *, today: date, buffer_days: int,
+) -> ItemImpact | None:
+    baseline, revised, late, warnings = _supply(po_lines, allocations, today=today, buffer_days=buffer_days)
     if not late:
         return None
     demand = []
     for sale in sales:
-        due = _dated(sale.shipment_date)
+        due = dated(sale.shipment_date)
         if due is None:
             warnings.add("Sales lines without a shipment date are treated as due today.")
-        demand.append(_Demand(
+        demand.append(Demand(
             max(due or today, today), sale.order_number, sale.sequence, sale.quantity - sale.shipped_quantity,
         ))
     demand.sort()
@@ -213,8 +217,8 @@ def _item_impact(
         warnings.add("Variants are netted together.")
     if len({line.location_id for line in everything if line.location_id and line.location_id.int}) > 1:
         warnings.add("Lines span several locations; check where the shortage occurs.")
-    before = _shortfalls(item.inventory, baseline, demand)
-    after = _shortfalls(item.inventory, revised, demand)
+    before = shortfalls(item.inventory, baseline, demand)
+    after = shortfalls(item.inventory, revised, demand)
     affected = [
         AffectedSale(order_number=line.order_number, line_no=line.line_no, due_date=line.due,
                      short_quantity=new - old)
@@ -309,10 +313,28 @@ def delay_impacts(
         impact = _item_impact(
             item, item_lines, sales, allocations, today=now.date(), buffer_days=buffer_days,
         )
-        if impact:
-            impacts.append(impact)
-    impacts.sort(key=lambda impact: (not impact.at_risk, impact.first_short_date or date.max, impact.item_number))
+        if impact is None:
+            continue
+        if demand.locations is not None:
+            card = next((row for row in demand.planning_rows or [] if row.number == number), None)
+            impact.local_shortages, notes = advise(
+                number, demand.locations, item_lines,
+                {(line.po_number, line.po_line_no) for line in impact.late_lines}, sales,
+                lambda lines: _supply(lines, allocations, today=now.date(), buffer_days=buffer_days)[:2],
+                safety_default=card.safety_stock if card else ZERO, today=now.date(),
+            )
+            impact.warnings = sorted({*impact.warnings, *notes})
+        impacts.append(impact)
+
+    def urgency(impact: ItemImpact) -> tuple[bool, date, str]:
+        dates = [impact.first_short_date] + [shortage.first_short_date for shortage in impact.local_shortages]
+        first = min((day for day in dates if day), default=None)
+        return first is None, first or date.max, impact.item_number
+
+    impacts.sort(key=urgency)
+    checked = demand.locations is not None
     return DelayImpactReport(
         status="ok", generated_at=now, snapshot_fetched_at=fetched, inbound_buffer_days=buffer_days,
-        items=impacts, skipped=skipped,
+        items=impacts, skipped=skipped, locations_checked=checked, locations_error=demand.locations_error,
+        caveats=LOCATION_CAVEATS if checked else CAVEATS,
     )

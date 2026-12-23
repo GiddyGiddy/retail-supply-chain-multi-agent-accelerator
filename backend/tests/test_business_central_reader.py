@@ -271,6 +271,44 @@ def test_lines_expanded_with_their_order_need_no_further_requests_unless_paged(m
     assert [len(order.lines) for order in result.orders] == [1, 2]
 
 
+def test_location_data_is_read_when_enabled_and_its_failure_keeps_the_rest(monkeypatch):
+    monkeypatch.delenv("BC_CLIENT_ID", raising=False)
+    place = "99999999-9999-9999-9999-999999999999"
+    published = True
+
+    def handle(request):
+        path = request.url.path
+        if "oauth2" in path:
+            return httpx.Response(200, json={"access_token": "t"})
+        name = path.rsplit("/", 1)[-1]
+        if name == "items":
+            return httpx.Response(200, json={"value": [{"number": "SKU-1", "inventory": 5}]})
+        if name == "locations":
+            return httpx.Response(200, json={"value": [{"id": place, "code": "OST"}]})
+        if name == "locationStocks":
+            if not published:
+                return httpx.Response(404, json={})
+            assert "/api/inventarmind/planning/" in path and "$select" not in request.url.params
+            return httpx.Response(200, json={"value": [
+                {"itemNumber": "SKU-1", "locationCode": "OST", "quantity": 5, "inTransit": False},
+                {"itemNumber": "OTHER", "locationCode": "OST", "quantity": 9, "inTransit": False},
+            ]})
+        return httpx.Response(200, json={"value": []})
+
+    def read():
+        with BusinessCentralReadClient(
+            _config(location_planning=True), transport=httpx.MockTransport(handle)
+        ) as client:
+            return client.read_demand({"SKU-1"})
+
+    demand = read()
+    assert demand.locations.codes == {place: "OST"}
+    assert [(row.item_number, row.location_code) for row in demand.locations.stock] == [("SKU-1", "OST")]
+    published = False
+    demand = read()
+    assert demand.locations is None and demand.locations_error and demand.items
+
+
 def _configure_endpoint(monkeypatch):
     for key, value in {
         "BC_READ_ENABLED": "true", "BC_READ_CLIENT_ID": CLIENT,
