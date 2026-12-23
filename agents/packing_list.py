@@ -14,6 +14,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from agents.document_reading import complete, numbers, plain
+from agents.llm import DEFAULT_MODEL, llm_configured
 
 MAX_ROWS = 200
 
@@ -57,7 +58,7 @@ class PackingList(BaseModel):
 def extraction_enabled() -> bool:
     return (
         os.getenv("PACKING_LIST_EXTRACTION_ENABLED", "").strip().lower() == "true"
-        and bool(os.getenv("OPENAI_API_KEY", ""))
+        and llm_configured()
     )
 
 
@@ -86,7 +87,7 @@ def read_packing_list(text: str) -> PackingList:
     raw = json.loads(complete([
         {"role": "system", "content": PROMPT},
         {"role": "user", "content": json.dumps({"document": text})},
-    ], os.getenv("PACKING_LIST_MODEL", "gpt-4.1-mini")))
+    ], os.getenv("PACKING_LIST_MODEL", DEFAULT_MODEL)))
     if not isinstance(raw, dict) or not isinstance(raw.get("rows"), list):
         raise ValueError("The model did not return rows")
     document = plain(text)

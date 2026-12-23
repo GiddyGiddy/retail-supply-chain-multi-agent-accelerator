@@ -1,6 +1,8 @@
 import os
 from typing import TypedDict
 
+from agents.llm import llm_configured
+
 
 class AgentProfile(TypedDict):
     id: str
@@ -56,7 +58,7 @@ AGENT_CATALOG: list[AgentProfile] = [
 
 
 def agent_catalog() -> list[dict]:
-    llm_configured = bool(os.getenv("OPENAI_API_KEY"))
+    llm = llm_configured()
     return [
         {
             **profile,
@@ -64,7 +66,7 @@ def agent_catalog() -> list[dict]:
                 "deterministic"
                 if profile["llm_mode"] == "never"
                 else "llm"
-                if llm_configured and (
+                if llm and (
                     profile["id"] != "external_context"
                     or os.getenv("EXTERNAL_CONTEXT_LLM_ENABLED", "").lower() == "true"
                 )

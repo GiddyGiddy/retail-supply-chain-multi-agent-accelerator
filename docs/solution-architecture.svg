@@ -121,7 +121,7 @@
 <rect x="500" y="290" width="300" height="200" rx="10" fill="#f5f0ff" stroke="#7c3aed" stroke-width="2" stroke-dasharray="6 4"/>
 <use href="#ic-agent" x="512" y="302" width="36" height="36"/>
 <text x="558" y="320" class="t">Orchestrator</text>
-<text x="558" y="340" class="s">OpenAI o3 planner when a key is set</text>
+<text x="558" y="340" class="s">gpt-6-luna planner when configured</text>
 <text x="558" y="356" class="s">deterministic plan as fallback</text>
 <text x="558" y="372" class="s">routing matrix to downstream nodes</text>
 <text x="558" y="388" class="s">retry twice, then human review</text>
@@ -163,8 +163,8 @@
 <rect x="1270" y="250" width="420" height="80" rx="10" fill="#f3f4f6" stroke="#6b7280" stroke-width="2"/>
 <circle cx="1300" cy="280" r="18" fill="#6b7280"/>
 <text x="1300" y="285" text-anchor="middle" style="font-size:13px;font-weight:700;fill:#fff">AI</text>
-<text x="1328" y="280" class="t">OpenAI API</text>
-<text x="1328" y="300" class="s">planner (o3), sourcing risk notes,</text>
+<text x="1328" y="280" class="t">Azure OpenAI (gpt-6-luna)</text>
+<text x="1328" y="300" class="s">planner, sourcing risk notes,</text>
 <text x="1328" y="316" class="s">PO field mapping - all optional</text>
 <rect x="1270" y="350" width="420" height="80" rx="10" fill="#f3f4f6" stroke="#6b7280" stroke-width="2"/>
 <use href="#ic-bc" x="1282" y="362" width="36" height="36"/>

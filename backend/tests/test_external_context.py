@@ -727,7 +727,7 @@ def test_llm_output_requires_report_evidence(monkeypatch) -> None:
                 "candidates": [{"fact": "Delay", "evidence_quote": "not in the report"}],
             })))])
 
-    monkeypatch.setattr(summarizer, "OpenAI", lambda **kwargs: SimpleNamespace(
+    monkeypatch.setattr(summarizer, "llm_client", lambda: SimpleNamespace(
         chat=SimpleNamespace(completions=FakeCompletions())
     ))
     with pytest.raises(ValueError, match="quote"):
@@ -747,7 +747,7 @@ def test_llm_candidates_remain_unverified_even_with_a_quote(monkeypatch) -> None
                 "candidates": [{"fact": "Delay reported", "evidence_quote": "delay reported"}],
             })))])
 
-    monkeypatch.setattr(summarizer, "OpenAI", lambda **kwargs: SimpleNamespace(
+    monkeypatch.setattr(summarizer, "llm_client", lambda: SimpleNamespace(
         chat=SimpleNamespace(completions=FakeCompletions())
     ))
     result = summarizer.summarize_approved_report("Carrier says delay reported.")

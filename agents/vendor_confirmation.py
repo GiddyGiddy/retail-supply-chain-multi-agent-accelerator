@@ -13,6 +13,7 @@ from decimal import Decimal
 from pydantic import BaseModel, Field, ValidationError
 
 from agents.document_reading import complete, numbers, plain
+from agents.llm import DEFAULT_MODEL, llm_configured
 
 _SLASH_DATE = re.compile(r"\b(\d{1,2})[/-](\d{1,2})[/-]\d{2,4}\b")
 _SYMBOLS = {"EUR": "€", "USD": "$", "GBP": "£"}
@@ -25,7 +26,8 @@ PROMPT = (
     '"po_number", "quantity", "unit_price", "currency", "unit_of_measure", "minimum_order_quantity", '
     '"delivery_date", "shipping_date", and "other_terms". Each field except item_found and other_terms is '
     'null if not stated, otherwise {{"value": ..., "quote": "<exact substring of the document>"}}. '
-    "Numbers use a dot as decimal separator and no thousands separator. Dates are YYYY-MM-DD. "
+    "Numbers use a dot as decimal separator and no thousands separator. Dates are YYYY-MM-DD; report "
+    "a date even if its day and month could be read either way, because the buyer is asked to check it. "
     'currency is a three-letter code. unit_price is the amount exactly as written, never divided, plus '
     '"per": the number of units it applies to (1 unless stated). Example: "EUR 250.00 per 10" gives '
     '{{"value": 250.00, "per": 10, "quote": "EUR 250.00 per 10"}}. '
@@ -71,7 +73,7 @@ class Extraction(BaseModel):
 def confirmation_enabled() -> bool:
     return (
         os.getenv("VENDOR_CONFIRMATION_ENABLED", "").strip().lower() == "true"
-        and bool(os.getenv("OPENAI_API_KEY", ""))
+        and llm_configured()
     )
 
 
@@ -102,7 +104,7 @@ def extract_confirmation(text: str, sku: str) -> Extraction:
     raw = json.loads(complete([
         {"role": "system", "content": PROMPT.format(sku=sku)},
         {"role": "user", "content": json.dumps({"document": text})},
-    ], os.getenv("VENDOR_CONFIRMATION_MODEL", "gpt-4.1-mini")))
+    ], os.getenv("VENDOR_CONFIRMATION_MODEL", DEFAULT_MODEL)))
     if not isinstance(raw, dict) or not isinstance(raw.get("item_found"), bool):
         raise ValueError("The model did not return the expected fields")
     document = plain(text)

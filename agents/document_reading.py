@@ -3,14 +3,10 @@
 The model has no tools. Callers use a value only if it can be found in the document text.
 """
 
-import os
 import re
 from decimal import Decimal, InvalidOperation
 
-import httpx
-from openai import OpenAI
-
-from agents.external_context.http_settings import tls_verify
+from agents.llm import llm_client
 
 _NUMBER = re.compile(r"\d+(?:[.,'\u00a0\u202f ]\d{3})*(?:[.,]\d+)?")
 _PLAIN_NUMBER = re.compile(r"\d+(?:[.,']\d+)*")
@@ -18,12 +14,8 @@ _PLAIN_NUMBER = re.compile(r"\d+(?:[.,']\d+)*")
 
 def complete(messages: list[dict[str, str]], model: str) -> str:
     """Return the model's JSON answer as text."""
-    client = OpenAI(
-        api_key=os.environ["OPENAI_API_KEY"], timeout=60, max_retries=1,
-        http_client=httpx.Client(verify=tls_verify()),
-    )
-    response = client.chat.completions.create(
-        model=model, temperature=0, response_format={"type": "json_object"}, messages=messages,
+    response = llm_client().chat.completions.create(
+        model=model, reasoning_effort="low", response_format={"type": "json_object"}, messages=messages,
     )
     return response.choices[0].message.content or ""
 

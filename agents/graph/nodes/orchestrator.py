@@ -4,10 +4,11 @@ import os
 from collections.abc import Callable
 from typing import Any, Literal
 
-from openai import OpenAI, OpenAIError
+from openai import OpenAIError
 from pydantic import BaseModel, Field, ValidationError
 
 from agents.graph.state import SupplyChainState
+from agents.llm import DEFAULT_MODEL, llm_client, llm_configured
 
 logger = logging.getLogger(__name__)
 
@@ -19,8 +20,8 @@ ROUTING_MATRIX = {
 }
 MAX_RETRIES = 2
 DEFAULT_COMMAND = "Create a replenishment recommendation for the supplied inventory."
-ORCHESTRATOR_MODEL = os.getenv("ORCHESTRATOR_MODEL", "o3")
-ORCHESTRATOR_REASONING_EFFORT = os.getenv("ORCHESTRATOR_REASONING_EFFORT", "high")
+ORCHESTRATOR_MODEL = os.getenv("ORCHESTRATOR_MODEL", DEFAULT_MODEL)
+ORCHESTRATOR_REASONING_EFFORT = os.getenv("ORCHESTRATOR_REASONING_EFFORT", "medium")
 
 ORCHESTRATOR_SYSTEM_PROMPT = """
 You supervise a retail supply-chain workflow. Decompose the user's business objective
@@ -74,15 +75,14 @@ def _fallback_plan(command: str) -> SupervisorPlan:
 
 
 def _plan_with_llm(command: str) -> SupervisorPlan:
-    api_key = os.getenv("OPENAI_API_KEY")
-    if not api_key:
+    if not llm_configured():
         return _fallback_plan(command)
 
-    client = OpenAI(api_key=api_key)
-    response = client.chat.completions.create(
+    response = llm_client().chat.completions.create(
         model=ORCHESTRATOR_MODEL,
         reasoning_effort=ORCHESTRATOR_REASONING_EFFORT,
-        max_completion_tokens=1200,
+        # Reasoning tokens count against this limit.
+        max_completion_tokens=4000,
         response_format={"type": "json_object"},
         messages=[
             {"role": "system", "content": ORCHESTRATOR_SYSTEM_PROMPT},
@@ -144,7 +144,7 @@ def orchestrator_node(state: SupplyChainState) -> SupplyChainState:
         try:
             deterministic = state.get("deterministic", False)
             plan = _fallback_plan(command) if deterministic else _plan_with_llm(command)
-            planner_source = "llm" if os.getenv("OPENAI_API_KEY") and not deterministic else "deterministic"
+            planner_source = "llm" if llm_configured() and not deterministic else "deterministic"
         except (OpenAIError, json.JSONDecodeError, ValidationError, ValueError) as error:
             logger.warning("Orchestrator planner failed; using deterministic plan: %s", error)
             plan = _fallback_plan(command)

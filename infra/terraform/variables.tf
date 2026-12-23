@@ -170,14 +170,20 @@ variable "dhl_api_key_secret_name" {
   }
 }
 
+variable "azure_openai_enabled" {
+  description = "Create an Azure OpenAI resource with a gpt-6-luna deployment (EU data zone) and use it instead of OpenAI."
+  type        = bool
+  default     = false
+}
+
 variable "vendor_confirmation_enabled" {
-  description = "Allow approvers to check a pasted supplier confirmation against the draft order. The pasted text is sent to OpenAI."
+  description = "Allow approvers to check a pasted supplier confirmation against the draft order. The pasted text is sent to the model service."
   type        = bool
   default     = false
 }
 
 variable "packing_list_extraction_enabled" {
-  description = "Allow approvers to draft manifest rows from a supplier's packing list. The document text is sent to OpenAI."
+  description = "Allow approvers to draft manifest rows from a supplier's packing list. The document text is sent to the model service."
   type        = bool
   default     = false
 }

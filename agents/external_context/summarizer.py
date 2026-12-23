@@ -4,8 +4,9 @@ import json
 import os
 from typing import Literal
 
-from openai import OpenAI
 from pydantic import BaseModel, Field
+
+from agents.llm import DEFAULT_MODEL, llm_client, llm_configured
 
 
 class CandidateFact(BaseModel):
@@ -20,12 +21,11 @@ class ReportSummary(BaseModel):
 
 
 def summarize_approved_report(text: str) -> ReportSummary:
-    key = os.getenv("OPENAI_API_KEY", "")
-    if os.getenv("EXTERNAL_CONTEXT_LLM_ENABLED", "").lower() != "true" or not key:
+    if os.getenv("EXTERNAL_CONTEXT_LLM_ENABLED", "").lower() != "true" or not llm_configured():
         raise RuntimeError("External report summarization is not configured")
-    response = OpenAI(api_key=key).chat.completions.create(
-        model=os.getenv("EXTERNAL_CONTEXT_LLM_MODEL", "gpt-4.1-mini"),
-        temperature=0,
+    response = llm_client().chat.completions.create(
+        model=os.getenv("EXTERNAL_CONTEXT_LLM_MODEL", DEFAULT_MODEL),
+        reasoning_effort="low",
         response_format={"type": "json_object"},
         messages=[
             {

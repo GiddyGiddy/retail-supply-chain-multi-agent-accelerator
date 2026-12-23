@@ -45,7 +45,7 @@ test("a pasted confirmation is checked and the differences stay with the proposa
 
   await page.goto("/approvals");
   await page.getByRole("button", { name: "Check vendor confirmation" }).click();
-  await expect(page.getByText("sent to OpenAI", { exact: false })).toBeVisible();
+  await expect(page.getByText("sent to the AI model", { exact: false })).toBeVisible();
   await page.getByRole("textbox").fill("We confirm 96 pieces at EUR 4,520.00 per 100.");
   await page.getByRole("button", { name: "Compare with draft order" }).click();
 
