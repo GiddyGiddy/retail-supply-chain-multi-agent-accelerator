@@ -159,6 +159,17 @@ variable "bc_webhook_client_state_secret_name" {
   }
 }
 
+variable "dhl_api_key_secret_name" {
+  description = "Set to track DHL shipments from manifests: the name of an existing Key Vault secret holding a DHL Shipment Tracking - Unified API key."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.dhl_api_key_secret_name == null ? true : can(regex("^[a-zA-Z0-9-]{1,127}$", var.dhl_api_key_secret_name))
+    error_message = "The secret name must be a valid Key Vault secret name."
+  }
+}
+
 variable "api_image" {
   description = "Initial API image. CI/CD replaces it after the first deployment."
   type        = string

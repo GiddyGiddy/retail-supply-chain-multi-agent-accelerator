@@ -116,7 +116,9 @@ identifier, never a free-form number that could match another shipment:
 Each response must identify the shipment that was requested, or the source is
 reported as unavailable. Timestamps without a UTC offset (for example a
 date-only AfterShip estimate) are not guessed: the estimate is omitted and no
-delay is derived. Terminal49 or AfterShip trackings must already exist; this
+delay is derived. DHL is the exception: it omits the offset for times local to
+the event, and delay alerts use only their calendar date. A `delivered` DHL
+shipment counts as arrived. Terminal49 or AfterShip trackings must already exist; this
 integration does not create or modify them. Provider calls verify TLS
 certificates and never disable verification. If a trusted proxy or security
 product re-signs HTTPS traffic (symptom: `CERTIFICATE_VERIFY_FAILED ... unable
@@ -126,8 +128,9 @@ package), or point `SSL_CERT_FILE` at a CA bundle. `HTTPS_PROXY` is also passed
 to the MCP server. Adding a provider means adding
 one adapter in `agents/external_context/adapters.py` and a provider entry in
 `shipment_providers.py`. The Terminal49 and AfterShip shapes follow their
-documentation; the **DHL response shape is unverified** and must be checked
-with `live_check` before use. The API database identity must be able to create
+documentation and are **unverified**. DHL was checked against one delivered
+German parcel; its in-transit delivery estimate is still unverified. Check a
+provider with `live_check` before relying on it. The API database identity must be able to create
 the external context tables.
 
 Collection runs on two schedules, each reserved in a shared database before
@@ -327,9 +330,9 @@ one provider through the real stdio MCP client and prints only a sanitized
 structure summary (counts, field types, timestamp ranges), never credentials
 or raw payloads. It exits non-zero unless the source is `available`. Set the
 provider credentials in the environment first. `trends` starts a paid Apify run
-(capped at USD 2) and requires `--confirm-paid-run`. No live provider call has
-been made yet; use the summaries to confirm the real payloads match the
-documented assumptions (for example the DHL response shape, the Terminal49 plan
+(capped at USD 2) and requires `--confirm-paid-run`. Only DHL has been checked
+against a live response; use the summaries to confirm the other payloads match the
+documented assumptions (for example the Terminal49 plan
 that permits reads, and that OpenWeather's five-day forecast is sufficient without alerts).
 
 ### Replenishment from Business Central
@@ -615,9 +618,9 @@ docs/                      Solution architecture diagram
    For live Business Central, store the purchasing, reader and verifier client
    secrets in Key Vault, then set `bc_sandbox_verifier`, `bc_reader`,
    `replenishment_schedule_enabled` and
-   `sandbox_replenishment_dispatch_enabled`. Shipment tracking
-   (`EXTERNAL_CONTEXT_ENABLED` and carrier keys) is not configured by Terraform,
-   so delay impact has no carrier dates in Azure.
+   `sandbox_replenishment_dispatch_enabled`. To track DHL shipments named in
+   manifests, store the API key in Key Vault and set `dhl_api_key_secret_name`.
+   Terraform does not configure the other carriers, weather or trends.
 2. **GitHub Actions**: the deploy identity uses OIDC federation. Set the secrets `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` and the variables listed in `.github/workflows/deploy.yml`. Pushes to `main` build and roll out new images only; Terraform changes are applied manually.
 3. **Custom domain** (frontend only): at the DNS host add `CNAME inventarmind` -> the web Container App FQDN and `TXT asuid.inventarmind` -> the environment verification ID, then run `az containerapp hostname add` and `az containerapp hostname bind` for a managed certificate. Add the new origin to `CORS_ORIGINS` and the SPA redirect URIs in Entra.
 ## Development checks

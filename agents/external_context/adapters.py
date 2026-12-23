@@ -121,6 +121,17 @@ def _aftership(reference: str, payload: Any, fetched: datetime) -> list[dict[str
     )]
 
 
+def _dhl_time(value: Any) -> datetime | None:
+    """DHL omits the offset for times local to the event. Only the calendar date is used from these."""
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.utcoffset() is not None else parsed.replace(tzinfo=timezone.utc)
+
+
 def _dhl(reference: str, payload: Any, fetched: datetime) -> list[dict[str, Any]] | str:
     shipments = payload["shipments"]
     if not isinstance(shipments, list) or len(shipments) != 1:
@@ -129,10 +140,17 @@ def _dhl(reference: str, payload: Any, fetched: datetime) -> list[dict[str, Any]
     if str(shipment["id"]) != reference:
         return "DHL resolved this number to a different shipment, piece or reference"
     status = shipment.get("status") or {}
+    code = safe_label(status.get("statusCode"))
+    delivered = code == "delivered"
+    estimate = shipment.get("estimatedTimeOfDelivery") or (
+        shipment.get("estimatedDeliveryTimeFrame") or {}
+    ).get("estimatedThrough")
     return [_observation(
-        "dhl", reference, fetched, event_type=safe_label(status.get("statusCode")),
-        observed_at=aware_time(status.get("timestamp")),
-        forecast_for=aware_time(shipment.get("estimatedTimeOfDelivery")),
+        "dhl", reference, fetched, event_type=code,
+        # DHL answers with the current state, so an old last scan does not make the answer stale.
+        observed_at=fetched,
+        forecast_for=None if delivered else _dhl_time(estimate),
+        actual_at=_dhl_time(status.get("timestamp")) if delivered else None,
     )]
 
 

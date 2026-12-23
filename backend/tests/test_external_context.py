@@ -462,6 +462,29 @@ def test_dhl_adapter_rejects_ambiguous_or_different_shipments(monkeypatch) -> No
     assert requests[0].url.params["trackingNumber"] == "7777777770"
 
 
+def test_dhl_local_times_and_delivery_reach_delay_alerts(monkeypatch) -> None:
+    monkeypatch.setenv("DHL_API_KEY", "dhl-key")
+    old_scan = {"statusCode": "delivered", "timestamp": "2026-01-02T23:30:00"}
+    bodies = iter([
+        {"shipments": [{"id": "7777777770", "status": old_scan}]},
+        {"shipments": [{"id": "7777777770", "status": {"statusCode": "transit"},
+                        "estimatedTimeOfDelivery": "2026-01-05"}]},
+        {"shipments": [{"id": "7777777770", "status": {"statusCode": "transit"}, "estimatedDeliveryTimeFrame": {
+            "estimatedFrom": "2026-01-05T08:00:00", "estimatedThrough": "2026-01-06T12:00:00"}}]},
+    ])
+    _mock_http(monkeypatch, lambda request: httpx.Response(200, json=next(bodies)))
+
+    delivered, dated, framed = [
+        asyncio.run(server.shipment("dhl", "7777777770"))["observations"][0] for _ in range(3)
+    ]
+
+    # The scan is old, the answer is not; without this the observation is ignored as stale or unknown.
+    assert delivered["observed_at"] == delivered["fetched_at"]
+    assert delivered["actual_at"].startswith("2026-01-02T23:30") and delivered["forecast_for"] is None
+    assert dated["forecast_for"].startswith("2026-01-05") and dated["actual_at"] is None
+    assert framed["forecast_for"].startswith("2026-01-06")
+
+
 def test_http_failures_report_status_without_leaking_body_or_key(monkeypatch) -> None:
     monkeypatch.setenv("DHL_API_KEY", "super-secret-key")
     codes = iter([401, 404, 429, 500])
