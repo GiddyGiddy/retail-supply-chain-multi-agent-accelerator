@@ -8,16 +8,12 @@ import json
 import os
 import re
 from datetime import date
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 
-import httpx
-from openai import OpenAI
 from pydantic import BaseModel, Field, ValidationError
 
-from agents.external_context.http_settings import tls_verify
+from agents.document_reading import complete, numbers, plain
 
-_NUMBER = re.compile(r"\d+(?:[.,'\u00a0\u202f ]\d{3})*(?:[.,]\d+)?")
-_PLAIN_NUMBER = re.compile(r"\d+(?:[.,']\d+)*")
 _SLASH_DATE = re.compile(r"\b(\d{1,2})[/-](\d{1,2})[/-]\d{2,4}\b")
 _SYMBOLS = {"EUR": "€", "USD": "$", "GBP": "£"}
 
@@ -79,35 +75,13 @@ def confirmation_enabled() -> bool:
     )
 
 
-def _plain(text: str) -> str:
-    return " ".join(text.split()).casefold()
-
-
-def _numbers(quote: str) -> set[Decimal]:
-    """Every value the digits in a quote could mean, in English or European notation."""
-    found = set()
-    for token in [*_NUMBER.findall(quote), *_PLAIN_NUMBER.findall(quote)]:
-        compact = re.sub(r"['\u00a0\u202f ]", "", token)
-        digits = re.sub(r"[.,]", "", compact)
-        candidates = [digits]
-        separator = max(compact.rfind("."), compact.rfind(","))
-        if separator >= 0:
-            candidates.append(re.sub(r"[.,]", "", compact[:separator]) + "." + compact[separator + 1:])
-        for candidate in candidates:
-            try:
-                found.add(Decimal(candidate))
-            except InvalidOperation:
-                continue
-    return found
-
-
 def _supported(name: str, item: BaseModel) -> bool:
     quote = item.quote
     if isinstance(item, PriceValue):
-        numbers = _numbers(quote)
-        return item.value in numbers and (item.per == 1 or item.per in numbers)
+        found = numbers(quote)
+        return item.value in found and (item.per == 1 or item.per in found)
     if isinstance(item, NumberValue):
-        return item.value in _numbers(quote)
+        return item.value in numbers(quote)
     if isinstance(item, DateValue):
         return item.value.day in {int(n) for n in re.findall(r"\d+", quote)}
     if name == "currency":
@@ -124,26 +98,14 @@ def ambiguous_date(quote: str) -> bool:
     )
 
 
-def _complete(messages: list[dict[str, str]]) -> str:
-    client = OpenAI(
-        api_key=os.environ["OPENAI_API_KEY"], timeout=60, max_retries=1,
-        http_client=httpx.Client(verify=tls_verify()),
-    )
-    response = client.chat.completions.create(
-        model=os.getenv("VENDOR_CONFIRMATION_MODEL", "gpt-4.1-mini"),
-        temperature=0, response_format={"type": "json_object"}, messages=messages,
-    )
-    return response.choices[0].message.content or ""
-
-
 def extract_confirmation(text: str, sku: str) -> Extraction:
-    raw = json.loads(_complete([
+    raw = json.loads(complete([
         {"role": "system", "content": PROMPT.format(sku=sku)},
         {"role": "user", "content": json.dumps({"document": text})},
-    ]))
+    ], os.getenv("VENDOR_CONFIRMATION_MODEL", "gpt-4.1-mini")))
     if not isinstance(raw, dict) or not isinstance(raw.get("item_found"), bool):
         raise ValueError("The model did not return the expected fields")
-    document = _plain(text)
+    document = plain(text)
     values, unverified = {}, []
     for name, model in FIELDS.items():
         if raw.get(name) is None:
@@ -153,7 +115,7 @@ def extract_confirmation(text: str, sku: str) -> Extraction:
         except ValidationError:
             unverified.append(name)
             continue
-        if _plain(item.quote) in document and _supported(name, item):
+        if plain(item.quote) in document and _supported(name, item):
             values[name] = item
         else:
             unverified.append(name)
@@ -162,6 +124,6 @@ def extract_confirmation(text: str, sku: str) -> Extraction:
         item_found=raw["item_found"], values=values, unverified=unverified,
         other_terms=[
             term[:300] for term in (terms if isinstance(terms, list) else [])
-            if isinstance(term, str) and term.strip() and _plain(term) in document
+            if isinstance(term, str) and term.strip() and plain(term) in document
         ][:10],
     )

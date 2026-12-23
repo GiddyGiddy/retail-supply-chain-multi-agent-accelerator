@@ -38,7 +38,7 @@ def _model_answer(**overrides):
 
 
 def test_values_without_support_in_the_text_are_rejected(monkeypatch):
-    monkeypatch.setattr(extraction_module, "_complete", lambda messages: _model_answer(
+    monkeypatch.setattr(extraction_module, "complete", lambda messages, model: _model_answer(
         quantity={"value": 69, "quote": "Quantity: 96 pcs"},                    # number not in quote
         delivery_date={"value": "2027-01-12", "quote": "Delivery on 12 January"},  # quote not in text
         currency={"value": "USD", "quote": "EUR 4.310,00"},
@@ -83,7 +83,7 @@ def draft_order(api, monkeypatch):
     monkeypatch.setattr(api_app, "BusinessCentralReadClient", lambda config: BusinessCentralReadClient(
         config, transport=httpx.MockTransport(handle)
     ))
-    monkeypatch.setattr(extraction_module, "_complete", lambda messages: _model_answer())
+    monkeypatch.setattr(extraction_module, "complete", lambda messages, model: _model_answer())
     payload = {"sku": "1928-S", "cost_currency": "EUR", "po_draft": {"requested_delivery_date": "2027-01-05"}}
     with sessions() as db:
         approval = Approval(title="t", summary="s", status="approved", payload=payload)
@@ -127,7 +127,7 @@ def test_matching_confirmation_and_refused_requests(draft_order, monkeypatch):
     client, sessions, approval_id = draft_order
     url = f"/api/approvals/{approval_id}/vendor-confirmation"
     text = "Confirmed: 96 pieces 1928-S at EUR 41.50, delivery 06.01.2027."
-    monkeypatch.setattr(extraction_module, "_complete", lambda messages: json.dumps({
+    monkeypatch.setattr(extraction_module, "complete", lambda messages, model: json.dumps({
         "item_found": True,
         "quantity": {"value": 96, "quote": "96 pieces"},
         "unit_price": {"value": 41.5, "quote": "EUR 41.50"},
@@ -136,7 +136,7 @@ def test_matching_confirmation_and_refused_requests(draft_order, monkeypatch):
     }))
     assert client.post(url, json={"text": text}).json()["result"]["verdict"] == "matches"
 
-    monkeypatch.setattr(extraction_module, "_complete", lambda messages: "not json")
+    monkeypatch.setattr(extraction_module, "complete", lambda messages, model: "not json")
     assert client.post(url, json={"text": text}).status_code == 502
     with sessions() as db:
         db.get(PurchaseOrderDispatch, approval_id).status = "held"

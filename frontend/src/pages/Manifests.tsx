@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import type { AccountInfo } from "@azure/msal-browser";
 import { apiRequest } from "../api";
+import { PackingList } from "../components/PackingList";
 
 interface Manifest {
   id: string;
@@ -214,6 +215,10 @@ export function Manifests({ account }: { account: AccountInfo | null }) {
       </div>
       {error && <p className="error" role="alert">{error}</p>}
       {notice && <p className="notice" role="status">{notice}</p>}
+
+      <PackingList account={account} onDraft={(draft) => setForm((current) => ({
+        ...current, content: draft.csv, manifestId: current.manifestId || (draft.document_number ?? ""),
+      }))} />
 
       <section className="card">
         <p className="eyebrow">ADD OR REVISE</p>
