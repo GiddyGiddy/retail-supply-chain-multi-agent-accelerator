@@ -18,10 +18,10 @@ from pydantic import ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from agents.external_context.shipment_providers import SHIPMENT_PROVIDERS, aware_time
+from agents.external_context.shipment_providers import aware_time
 from agents.tools.business_central import API_HOST, BusinessCentralClient, BusinessCentralConfig, BusinessCentralError
 from src.allocation_validation import latest_snapshot, max_age
-from src.delay_impact import inbound_buffer_days, shipment_etas
+from src.delay_impact import inbound_buffer_days, shipment_etas, shipment_expiries
 from src.external_context import get_latest
 from src.integrations.business_central_reader import OpenPurchaseOrders
 from src.manifests import ManifestScope, current_manifests, manifest_scope_from_env
@@ -42,21 +42,6 @@ def carrier_eta_enabled() -> bool:
     return os.getenv("BC_CARRIER_ETA_ENABLED", "").strip().lower() == "true"
 
 
-def _expiries(context: dict[str, Any]) -> dict[tuple[str, str], datetime]:
-    """How long each shipment's current observation stays valid."""
-    found: dict[tuple[str, str], datetime] = {}
-    for source in context.get("sources", []):
-        if source.get("source") not in SHIPMENT_PROVIDERS:
-            continue
-        for item in source.get("observations", []):
-            expiry = aware_time(item.get("expires_at"))
-            if item.get("status") != "available" or expiry is None:
-                continue
-            key = (item["shipment_provider"], item["shipment_reference"])
-            found[key] = max(expiry, found.get(key, expiry))
-    return found
-
-
 def desired_rows(
     db: Session, scope: ManifestScope, context: dict[str, Any], *, now: datetime | None = None,
 ) -> Rows | None:
@@ -73,7 +58,7 @@ def desired_rows(
     except ValidationError:
         return None
     lines = {str(line.id): (order.number, line) for order in snapshot.orders for line in order.lines}
-    etas, expiries = shipment_etas(context), _expiries(context)
+    etas, expiries = shipment_etas(context), shipment_expiries(context)
     rows: Rows = {}
     for manifest, _ in current_manifests(db, scope):
         if manifest.status != "active":

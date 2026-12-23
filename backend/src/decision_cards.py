@@ -1,0 +1,266 @@
+"""Decision cards: wait, transfer, buy or expedite for each shortage a delay causes.
+
+A card expires with the tracking data behind it and is withdrawn when the data shows the
+shortage is gone. Missing or stale data is never read as recovery. Only "buy" creates
+anything: a proposal that still needs approval like any other.
+"""
+
+import asyncio
+import hashlib
+import json
+import logging
+import math
+from collections.abc import Callable
+from datetime import date, datetime, time, timedelta, timezone
+from decimal import Decimal
+from typing import Any
+
+from fastapi import HTTPException
+from sqlalchemy import func, select, update
+from sqlalchemy.orm import Session
+
+from agents.graph.nodes.procurement_vendor import build_po_draft
+from agents.guardrails.deterministic import requires_escalated_review
+from src.allocation_validation import latest_snapshot
+from src.delay_impact import ItemImpact, delay_impacts, shipment_expiries
+from src.external_context import get_latest
+from src.integrations.business_central_reader import OpenPurchaseOrders
+from src.manifests import ManifestScope, manifest_scope_from_env
+from src.models import Approval, DecisionCard
+from src.open_proposals import find_open_proposal, lock_item_location
+from src.planning import PlanningError, PlanningItem, from_business_central, load_planning, planning_path
+
+logger = logging.getLogger(__name__)
+
+START_SECONDS = 60
+INTERVAL_SECONDS = 600
+
+
+def _aware(value: datetime) -> datetime:
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+def _number(value: Decimal) -> str:
+    return f"{value.normalize():f}"
+
+
+def _planning_items(db: Session, scope: ManifestScope) -> tuple[dict[str, PlanningItem], str]:
+    """Vendor data with the same precedence as replenishment: planning file, then item card."""
+    saved = latest_snapshot(db, scope)
+    snapshot = OpenPurchaseOrders.model_validate(saved.snapshot) if saved else None
+    rows = snapshot.demand.planning_rows if snapshot and snapshot.demand else None
+    items = {item.sku: item for item in from_business_central(rows or [])[0]}
+    if planning_path():
+        try:
+            items.update({item.sku: item for item in load_planning().items})
+        except PlanningError as error:
+            logger.warning("Decision cards ignore the planning file: %s", error)
+    return items, saved.id if saved else ""
+
+
+def _buy(item: PlanningItem | None, short: Decimal, first_short: date, covered: date | None, today: date) -> dict:
+    if item is None:
+        return {"available": False, "reason": "No vendor, lead time or cost for this item."}
+    vendor = min(item.vendors, key=lambda option: (option.lead_time_days, option.unit_cost))
+    quantity = max(math.ceil(short), vendor.min_order_quantity)
+    quantity = math.ceil(quantity / vendor.order_multiple) * vendor.order_multiple
+    total = round(quantity * vendor.unit_cost, 2)
+    arrives = today + timedelta(days=vendor.lead_time_days)
+    return {
+        "available": True, "vendor_id": vendor.vendor_id, "quantity": quantity, "unit_cost": vendor.unit_cost,
+        "currency": item.currency, "total": total, "lead_time_days": vendor.lead_time_days,
+        "arrives": arrives.isoformat(), "in_time": arrives <= first_short,
+        # A new order that lands after the late one changes nothing.
+        "helps": covered is None or arrives < covered,
+        "over_limit": requires_escalated_review(total),
+    }
+
+
+def build_content(impact: ItemImpact, item: PlanningItem | None, today: date) -> dict[str, Any]:
+    local = impact.local_shortages
+    short = impact.delay_short_quantity if impact.at_risk else sum(
+        (shortage.short_quantity for shortage in local), Decimal(0)
+    )
+    first = min(
+        day for day in [impact.first_short_date, *(shortage.first_short_date for shortage in local)] if day
+    )
+    covered = impact.covered_again_on if impact.at_risk else None
+    if not impact.at_risk:
+        covered = max(line.revised_date for line in impact.late_lines)
+    return {
+        "unit": impact.unit, "short_quantity": _number(short), "first_short_date": first.isoformat(),
+        # False means the company has enough stock and only one or more locations are short.
+        "company_wide": impact.at_risk,
+        "affected_orders": sorted({sale.order_number for sale in impact.affected_sales}),
+        "wait": {
+            "covered_on": covered.isoformat() if covered else None,
+            "days_short": (covered - first).days if covered else None,
+        },
+        "transfers": [
+            {"to_location": shortage.location_code, **suggestion.model_dump(mode="json")}
+            for shortage in local for suggestion in shortage.suggestions
+        ],
+        "buy": _buy(item, short, first, covered, today),
+        "late_lines": [
+            {"po_number": line.po_number, "po_line_no": line.po_line_no, "expected": line.expected_date.isoformat(),
+             "revised": line.revised_date.isoformat(), "shipment": line.shipment_reference}
+            for line in impact.late_lines
+        ],
+    }
+
+
+def _version(content: dict[str, Any]) -> str:
+    return hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()
+
+
+def _expiry(impact: ItemImpact, context: dict[str, Any], first_short: str, now: datetime) -> datetime:
+    """The earliest moment at which some of the card's facts stop being true."""
+    expiries = shipment_expiries(context)
+    moments = [
+        expiries[line.shipment_provider, line.shipment_reference]
+        for line in impact.late_lines if (line.shipment_provider, line.shipment_reference) in expiries
+    ]
+    day = date.fromisoformat(first_short)
+    moments.append(datetime.combine(max(day, now.date()), time.max, timezone.utc))
+    return min(moments)
+
+
+def _worse(content: dict[str, Any], decided: dict[str, Any]) -> bool:
+    return (
+        Decimal(content["short_quantity"]) > Decimal(decided["short_quantity"])
+        or content["first_short_date"] < decided["first_short_date"]
+    )
+
+
+def refresh(db: Session, scope: ManifestScope, context: dict[str, Any], *, now: datetime | None = None) -> None:
+    now = now or datetime.now(timezone.utc)
+    # One refresh at a time, or two replicas would each create a card.
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(select(func.pg_advisory_xact_lock(func.hashtext("decision-cards"))))
+    live = db.scalars(
+        select(DecisionCard).where(DecisionCard.status.in_(("open", "decided"))).order_by(DecisionCard.created_at)
+    ).all()
+    for card in live:
+        if card.status == "open" and _aware(card.expires_at) <= now:
+            card.status = "expired"
+    report = delay_impacts(db, scope, context, now=now)
+    if report.status != "ok":
+        db.commit()
+        return
+    unknown = {line.item_number for line in report.skipped}
+    shortages = {impact.item_number: impact for impact in report.items if impact.at_risk or impact.local_shortages}
+    for card in live:
+        if card.item_number not in shortages and card.item_number not in unknown:
+            if card.status == "open":
+                card.status = "withdrawn"
+            elif card.status == "decided":
+                card.status = "closed"
+
+    planning, _ = _planning_items(db, scope)
+    for number, impact in shortages.items():
+        content = build_content(impact, planning.get(number), now.date())
+        expires = _expiry(impact, context, content["first_short_date"], now)
+        current = next((card for card in live if card.item_number == number and card.status == "open"), None)
+        if current is not None:
+            current.content, current.version, current.expires_at = content, _version(content), expires
+            continue
+        decided = [card for card in live if card.item_number == number and card.status == "decided"]
+        if decided and not _worse(content, decided[-1].content):
+            continue
+        if expires > now:
+            db.add(DecisionCard(item_number=number, content=content, version=_version(content), expires_at=expires))
+    db.commit()
+
+
+def _proposal(card: DecisionCard, snapshot_id: str) -> Approval:
+    buy, sku, unit = card.content["buy"], card.item_number, card.content["unit"]
+    state = {
+        "sku": sku, "reorder_quantity": buy["quantity"], "unit_cost": buy["unit_cost"],
+        "selected_vendor_id": buy["vendor_id"], "warehouse_id": None, "cost_currency": buy["currency"],
+        "unit_of_measure": unit, "sourcing_analysis": {"selected": {"lead_time_days": buy["lead_time_days"]}},
+    }
+    po = build_po_draft(state)
+    title = f"Delay cover: {sku}"
+    summary = (
+        f"Buy {buy['quantity']} {unit} from {buy['vendor_id']} ({buy['currency']} {po.total_amount:.2f}), chosen on a "
+        f"delay decision card: short {card.content['short_quantity']} from {card.content['first_short_date']}. "
+        "The delayed order still arrives."
+    )
+    return Approval(title=title, summary=summary, status="pending", payload={
+        **state, "warehouse_id": "", "sourcing_strategy": "VENDOR_PO", "po_draft": po.model_dump(mode="json"),
+        "total_estimated_cost": po.total_amount, "escalated_review": buy["over_limit"],
+        "po_lifecycle_status": "PENDING_APPROVAL", "requires_human_approval": True, "title": title,
+        "summary": summary, "planning_snapshot_id": snapshot_id, "decision_card_id": card.id,
+    })
+
+
+def decide(
+    db: Session, card_id: str, choice: str, version: str, user: str, *, scope: ManifestScope,
+    context: dict[str, Any], expedite_cost: Decimal | None = None, expedite_arrival: date | None = None,
+    now: datetime | None = None,
+) -> DecisionCard:
+    now = now or datetime.now(timezone.utc)
+    # The choice is checked against current data, not against what was true when the page loaded.
+    refresh(db, scope, context, now=now)
+    card = db.get(DecisionCard, card_id)
+    if card is None:
+        raise HTTPException(status_code=404, detail="Decision card not found")
+    if card.status != "open":
+        raise HTTPException(status_code=409, detail=f"This card is {card.status}")
+    if card.version != version:
+        raise HTTPException(status_code=409, detail="The figures changed. Review the card again.")
+
+    decision = None
+    if choice == "transfer" and not card.content["transfers"]:
+        raise HTTPException(status_code=422, detail="No transfer is available on this card")
+    if choice == "expedite":
+        if expedite_cost is None or expedite_arrival is None or expedite_arrival < now.date():
+            raise HTTPException(status_code=422, detail="Give the expedite cost and a future arrival date")
+        decision = {"cost": _number(expedite_cost), "arrival": expedite_arrival.isoformat()}
+    if choice == "buy" and not card.content["buy"]["available"]:
+        raise HTTPException(status_code=422, detail="Buying is not available on this card")
+
+    claimed = db.execute(
+        update(DecisionCard)
+        .where(DecisionCard.id == card_id, DecisionCard.status == "open", DecisionCard.version == version)
+        .values(status="decided", choice=choice, decision=decision, decided_by=user, decided_at=now)
+        .execution_options(synchronize_session=False)
+    )
+    if claimed.rowcount != 1:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="The card was already decided")
+    if choice == "buy":
+        lock_item_location(db, card.item_number, "")
+        if find_open_proposal(db, card.item_number) is not None:
+            db.rollback()
+            raise HTTPException(
+                status_code=409, detail="A proposal for this item is already open. See the approval queue.",
+            )
+        approval = _proposal(card, _planning_items(db, scope)[1])
+        db.add(approval)
+        db.flush()
+        db.execute(update(DecisionCard).where(DecisionCard.id == card_id).values(approval_id=approval.id))
+    db.commit()
+    db.refresh(card)
+    return card
+
+
+def list_cards(db: Session) -> list[DecisionCard]:
+    """Open cards, then the latest twenty others."""
+    cards = db.scalars(select(DecisionCard).order_by(DecisionCard.created_at.desc()).limit(200)).all()
+    return [card for card in cards if card.status == "open"] + [card for card in cards if card.status != "open"][:20]
+
+
+async def decision_card_loop(session_factory: Callable[[], Session]) -> None:
+    def once() -> None:
+        with session_factory() as db:
+            refresh(db, manifest_scope_from_env(), get_latest(db))
+
+    await asyncio.sleep(START_SECONDS)
+    while True:
+        try:
+            await asyncio.to_thread(once)
+        except Exception as error:
+            # Without a configured manifest scope there is nothing to refresh.
+            logger.warning("Decision cards were not refreshed: %s", error)
+        await asyncio.sleep(INTERVAL_SECONDS)

@@ -1,4 +1,5 @@
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
+from decimal import Decimal
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_serializer, model_validator
@@ -94,6 +95,37 @@ class PackingListDraft(BaseModel):
     csv: str
     document_number: str | None
     warnings: list[str]
+
+
+class DecisionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    choice: Literal["wait", "transfer", "buy", "expedite"]
+    version: str = Field(min_length=64, max_length=64)
+    expedite_cost: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=2)
+    expedite_arrival: date | None = None
+
+
+class DecisionCardResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    item_number: str
+    status: str
+    content: dict
+    version: str
+    expires_at: datetime
+    created_at: datetime
+    choice: str | None = None
+    decision: dict | None = None
+    decided_by: str | None = None
+    decided_at: datetime | None = None
+    approval_id: str | None = None
+
+    @field_serializer("expires_at", "created_at", "decided_at")
+    def utc(self, value: datetime | None) -> datetime | None:
+        # SQLite drops the timezone; the values are stored as UTC.
+        return value if value is None or value.tzinfo else value.replace(tzinfo=timezone.utc)
 
 
 class VendorConfirmationRequest(BaseModel):
