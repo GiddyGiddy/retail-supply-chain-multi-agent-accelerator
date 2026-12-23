@@ -188,6 +188,12 @@ variable "location_planning_enabled" {
   default     = false
 }
 
+variable "carrier_eta_enabled" {
+  description = "Write carrier dates to the AL extension's own table (version 1.2) with the purchasing identity. Purchase orders are not changed."
+  type        = bool
+  default     = false
+}
+
 variable "api_image" {
   description = "Initial API image. CI/CD replaces it after the first deployment."
   type        = string

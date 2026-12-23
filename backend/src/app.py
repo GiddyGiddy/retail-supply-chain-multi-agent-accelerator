@@ -29,6 +29,7 @@ from src.bc_webhooks import (
     TOPIC as INVENTORY_TOPIC, WebhookRejected, change_event, client_state, subscription_loop, trigger_loop,
     webhooks_enabled,
 )
+from src.carrier_eta import carrier_eta_loop
 from src.config.settings import settings
 from src.database import Base, SessionLocal, engine, get_db
 from src.delay_impact import DelayImpactReport, delay_impacts
@@ -143,6 +144,7 @@ async def lifespan(_: FastAPI):
         asyncio.create_task(replenishment_scheduler(_scheduled_replenishment)),
         asyncio.create_task(subscription_loop(SessionLocal)),
         asyncio.create_task(trigger_loop(_triggered_replenishment)),
+        asyncio.create_task(carrier_eta_loop(SessionLocal)),
     ]
     try:
         yield

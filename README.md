@@ -362,6 +362,25 @@ transfer route times. Reload the open PO lines after enabling it.
   for the same reason, lines without a location are not checked this way.
 - Overdue transfers that have not shipped are not counted as arriving.
 
+#### Carrier dates in Business Central
+
+With `BC_CARRIER_ETA_ENABLED=true` (in Azure, `carrier_eta_enabled`) purchase
+order lines in Business Central show a **Carrier-Based Receipt Date** and the
+**Carrier ETA** for verified manifest lines. The receipt date adds the inbound
+days for ocean shipments and is never in the past.
+
+- Every 10 minutes the app makes the extension's `IM Carrier ETA` table match
+  current tracking, using the purchasing identity. **It writes nothing else.**
+  It works only against the pinned sandbox.
+- The order changes only when a planner chooses **Accept Carrier Date** on the
+  line. Planning uses the new date at its next run.
+- A date disappears when tracking no longer supports it, and expires with its
+  tracking observation if the app stops updating.
+
+It needs version 1.2 of `business-central-extension/`. Assign `IM Carrier ETA
+Write` to the purchasing app, and `IM Carrier ETA Read` to planners who do not
+have broad permissions; without it they see empty columns.
+
 #### Live provider check
 
 `python -m agents.external_context.live_check weather|trends ...` and
