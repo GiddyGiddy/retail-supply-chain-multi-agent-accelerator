@@ -27,13 +27,14 @@ InventarMind is deployed to Azure (resource group `rg-inventarmind`, Sweden Cent
 - Container Registry, Key Vault (RBAC), Log Analytics `inventarmind-logs`
 - Event Hubs namespace with `inventory-events` and `approval-decisions` (local auth disabled)
 - PostgreSQL Flexible Server, database `supply_chain`
+- Azure OpenAI with a `gpt-6-luna` deployment (EU data zone, Entra-only)
 - User-assigned managed identities for the API, web app and GitHub deploy
 
 ### Agents
 
 | Node | LLM? | Role |
 | --- | --- | --- |
-| Orchestrator | Optional (OpenAI `o3`) | Decomposes the objective, routes tasks, retries twice then escalates to a human |
+| Orchestrator | Optional (`gpt-6-luna`) | Decomposes the objective, routes tasks, retries twice then escalates to a human |
 | Demand & Inventory | No | Deterministic deficit = max(0, reorder point - (on hand + incoming due within lead time)); reorder point = safety stock + the larger of forecast lead-time demand and open orders |
 | Allocation & Sourcing | Optional | Deterministic transfer/vendor ranking; the LLM can only lower supplier reliability |
 | Procurement & Vendor | Optional | Builds a draft proposal and an unsent vendor email; Python verifies optional LLM mapping |
@@ -51,9 +52,7 @@ still uses demo inputs; live data goes through
 ### Known gaps
 
 - Approving a vendor proposal records a held PO handoff; automatic dispatch is not enabled.
-- Live OpenAI calls have only been tested for
-  [vendor confirmation checks](#vendor-confirmation-check) and
-  [packing list drafts](#shipment-manifests-allocation-claims).
+- Live model calls have been tested with made-up documents only, not real supplier paperwork.
 - Nothing emails suppliers or reads their replies; confirmations are checked only when pasted in.
 - `infra/k8s` is an unused alternative to Container Apps.
 ## Run locally
@@ -69,7 +68,20 @@ Open [http://localhost:5173](http://localhost:5173). The local profile leaves AP
 
 The API is available at [http://localhost:8000](http://localhost:8000), with OpenAPI docs at `/docs`. The consumer logs inventory and approval events from Kafka. Enter a high-level objective in the dashboard and run the supervisor workflow, then review the resulting proposal in the approval queue. The starter currently runs against demo inventory inputs.
 
-The supervisor uses the configured OpenAI reasoning model when `OPENAI_API_KEY` is set (`ORCHESTRATOR_MODEL=o3`, `ORCHESTRATOR_REASONING_EFFORT=high` by default). Without a key, it uses a deterministic plan and records that choice. It never logs or returns hidden chain-of-thought; only a short plan summary is recorded. Failed agent nodes are retried up to two times before being routed to human review.
+The agents call a model when one is configured (see [Models](#models)); the supervisor uses `ORCHESTRATOR_MODEL` (`gpt-6-luna`) with `ORCHESTRATOR_REASONING_EFFORT=medium`. Without one, it uses a deterministic plan and records that choice. It never logs or returns hidden chain-of-thought; only a short plan summary is recorded. Failed agent nodes are retried up to two times before being routed to human review.
+
+## Models
+
+With `AZURE_OPENAI_ENDPOINT` set, every model call goes to Azure OpenAI, signed
+in with Microsoft Entra ID (no API key). Otherwise `OPENAI_API_KEY` is used
+with OpenAI directly. All calls default to `gpt-6-luna`; on Azure the model
+settings name deployments. In Azure, `azure_openai_enabled` creates the resource
+with a `gpt-6-luna` deployment that is processed within the EU data zone. The
+calls are written for reasoning models (no `temperature`), so an override such as
+`VENDOR_CONFIRMATION_MODEL` must also name one. To use Azure from your own machine,
+run the API outside Docker (the container has no `az login`), set the endpoint,
+and hold the `Cognitive Services OpenAI User` or `Foundry User` role on the
+resource.
 
 ## External context (advisory)
 
@@ -237,10 +249,10 @@ split across several containers or parcels, and one shipment can carry several P
   only a hash of its normalized content.
 
 **Drafting from a packing list.** With `PACKING_LIST_EXTRACTION_ENABLED=true`
-and `OPENAI_API_KEY` (in Azure, `packing_list_extraction_enabled`), the
+and a [model service](#models) (in Azure, `packing_list_extraction_enabled`), the
 Manifests page also accepts a supplier's packing list or invoice as a PDF (text
 only, at most 5 MB and 20 pages; scans are not read) or pasted text. A model
-(`PACKING_LIST_MODEL`, default `gpt-4.1-mini`) extracts the rows, and the result
+(`PACKING_LIST_MODEL`, default `gpt-6-luna`) extracts the rows, and the result
 is placed in the form as CSV. **Nothing is stored until you check it and submit
 it**, after which resolving and validation work as for any manifest.
 
@@ -250,7 +262,7 @@ not found in the text are left empty and listed, container numbers are checked
 against their check digit, and a stated total is compared with the rows. **Rows
 can still be missed or a wrong number picked**, so compare every row with the
 document. Items shown only under the supplier's own numbers are not matched. The
-document, including any names and addresses in it, is sent to OpenAI.
+document, including any names and addresses in it, is sent to the model service.
 
 Stored rows start as **unverified claims** from the submitter. Two further steps
 act on them, both approver-only and both read-only toward providers and BC:
@@ -558,12 +570,12 @@ implemented. The standard API does not expose a verified outstanding-quantity
 field; the reader saves none, and delay impact derives ordered minus received.
 
 To summarize an unstructured report, an approver must first sanitize it and
-explicitly authorize sending it to the configured OpenAI provider. Set
-`EXTERNAL_CONTEXT_LLM_ENABLED=true` and `OPENAI_API_KEY`, then submit
+explicitly authorize sending it to the configured [model service](#models). Set
+`EXTERNAL_CONTEXT_LLM_ENABLED=true`, then submit
 `POST /api/external-context/reports` with `source`, timezone-aware
 `observed_at` and `expires_at`, `text`, and
 `approved_and_sanitized: true`. Optional `EXTERNAL_CONTEXT_LLM_MODEL` defaults
-to `gpt-4.1-mini`. The API does not sanitize text or independently verify
+to `gpt-6-luna`. The API does not sanitize text or independently verify
 approval: the approver is responsible for both. It stores the model result,
 including evidence excerpts, but not the full report. Summaries and extracted
 facts are unverified and advisory even when the quoted evidence is present.
@@ -640,13 +652,13 @@ marker also prevents a repeat dispatch after an attempted request.
 
 ### Vendor confirmation check
 
-Set `VENDOR_CONFIRMATION_ENABLED=true` and `OPENAI_API_KEY` (in Azure,
+Set `VENDOR_CONFIRMATION_ENABLED=true` and configure a [model service](#models) (in Azure,
 `vendor_confirmation_enabled`). A proposal that has a draft PO in Business Central
 then offers **Check vendor confirmation** in the approval queue: paste the
 supplier's reply and it is compared with that draft as it is now, including any
 edits made there.
 
-A model (`VENDOR_CONFIRMATION_MODEL`, default `gpt-4.1-mini`) only extracts
+A model (`VENDOR_CONFIRMATION_MODEL`, default `gpt-6-luna`) only extracts
 quantity, price, currency, unit, minimum order quantity, dates and extra terms.
 Code does the arithmetic and the comparison. A value is ignored unless its quote
 is literally in the pasted text and the value appears in that quote, and you are
@@ -654,7 +666,7 @@ told to compare it by hand. **This does not prove the value was read correctly**
 the model can pick the wrong number from the right sentence, or miss a condition.
 Read the confirmation before releasing the order.
 
-The pasted text is sent to OpenAI, so remove personal details first and check
+The pasted text is sent to the model service, so remove personal details first and check
 that your agreements allow it. The app stores the findings and short quotes, not
 the whole text. Nothing is written to Business Central.
 
@@ -710,7 +722,9 @@ docs/                      Solution architecture diagram
    Keep the quotes: PowerShell otherwise splits the argument at the dot. Set both
    variables on every run; an empty OpenAI key makes Terraform remove that secret.
    For an existing deployment both are in Key Vault (`openai-api-key`, and the
-   password inside `database-url`).
+   password inside `database-url`). With `azure_openai_enabled = true` the app
+   no longer uses the OpenAI key; keeping it lets you switch back by turning the
+   setting off.
 
    Terraform refuses to destroy the Key Vault (`prevent_destroy`), so a full
    `terraform destroy` stops with an error. Before removing that guard, check the

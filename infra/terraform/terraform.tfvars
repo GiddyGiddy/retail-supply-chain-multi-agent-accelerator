@@ -39,3 +39,4 @@ vendor_confirmation_enabled            = true
 packing_list_extraction_enabled        = true
 location_planning_enabled              = true
 carrier_eta_enabled                    = true
+azure_openai_enabled                   = true

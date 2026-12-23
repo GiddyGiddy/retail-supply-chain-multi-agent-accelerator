@@ -151,6 +151,47 @@ resource "azurerm_role_assignment" "api_event_receiver" {
   principal_id         = azurerm_user_assigned_identity.api.principal_id
 }
 
+# ---------------------------------------------------------------- models
+resource "azurerm_cognitive_account" "openai" {
+  count                 = var.azure_openai_enabled ? 1 : 0
+  name                  = "oai-${var.name_prefix}-${local.suffix}"
+  location              = local.location
+  resource_group_name   = data.azurerm_resource_group.main.name
+  kind                  = "OpenAI"
+  sku_name              = "S0"
+  custom_subdomain_name = "oai-${var.name_prefix}-${local.suffix}"
+  # Only Microsoft Entra ID; there are no API keys to leak or rotate.
+  local_auth_enabled = false
+  tags               = var.tags
+}
+
+# The deployment name must match DEFAULT_MODEL in agents/llm.py.
+resource "azurerm_cognitive_deployment" "gpt_6_luna" {
+  count                  = var.azure_openai_enabled ? 1 : 0
+  name                   = "gpt-6-luna"
+  cognitive_account_id   = azurerm_cognitive_account.openai[0].id
+  version_upgrade_option = "OnceCurrentVersionExpired"
+
+  model {
+    format  = "OpenAI"
+    name    = "gpt-6-luna"
+    version = "2026-09-22"
+  }
+
+  # Processed within the EU data zone. Capacity is in thousands of tokens per minute.
+  sku {
+    name     = "DataZoneStandard"
+    capacity = 50
+  }
+}
+
+resource "azurerm_role_assignment" "api_openai_user" {
+  count                = var.azure_openai_enabled ? 1 : 0
+  scope                = azurerm_cognitive_account.openai[0].id
+  role_definition_name = "Cognitive Services OpenAI User"
+  principal_id         = azurerm_user_assigned_identity.api.principal_id
+}
+
 # ---------------------------------------------------------------- secrets
 resource "azurerm_key_vault" "main" {
   name                       = "kv-${var.name_prefix}-${local.suffix}"
@@ -343,6 +384,14 @@ resource "azurerm_container_app" "api" {
           secret_name = "openai-api-key"
         }
       }
+      # When set, the agents use Azure OpenAI and ignore OPENAI_API_KEY.
+      dynamic "env" {
+        for_each = azurerm_cognitive_account.openai
+        content {
+          name  = "AZURE_OPENAI_ENDPOINT"
+          value = env.value.endpoint
+        }
+      }
       env {
         name  = "AUTH_ENABLED"
         value = tostring(var.auth_enabled)
@@ -519,13 +568,13 @@ resource "azurerm_container_app" "api" {
     }
 
     precondition {
-      condition     = !var.vendor_confirmation_enabled || (var.bc_reader != null && var.openai_api_key != "")
-      error_message = "Vendor confirmation checks need the reader and an OpenAI API key."
+      condition     = !var.vendor_confirmation_enabled || (var.bc_reader != null && (var.azure_openai_enabled || var.openai_api_key != ""))
+      error_message = "Vendor confirmation checks need the reader and Azure OpenAI or an OpenAI API key."
     }
 
     precondition {
-      condition     = !var.packing_list_extraction_enabled || var.openai_api_key != ""
-      error_message = "Packing list reading needs an OpenAI API key."
+      condition     = !var.packing_list_extraction_enabled || var.azure_openai_enabled || var.openai_api_key != ""
+      error_message = "Packing list reading needs Azure OpenAI or an OpenAI API key."
     }
 
     precondition {
@@ -541,7 +590,10 @@ resource "azurerm_container_app" "api" {
     }
   }
 
-  depends_on = [azurerm_role_assignment.api_acr_pull, azurerm_role_assignment.api_secrets_user, time_sleep.rbac_propagation]
+  depends_on = [
+    azurerm_role_assignment.api_acr_pull, azurerm_role_assignment.api_secrets_user, time_sleep.rbac_propagation,
+    azurerm_role_assignment.api_openai_user, azurerm_cognitive_deployment.gpt_6_luna,
+  ]
 }
 
 # ---------------------------------------------------------------- frontend

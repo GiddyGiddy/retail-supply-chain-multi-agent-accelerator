@@ -4,10 +4,11 @@ import math
 import os
 from typing import Any, Literal
 
-from openai import OpenAI, OpenAIError
+from openai import OpenAIError
 from pydantic import BaseModel, Field, ValidationError
 
 from agents.graph.state import SupplyChainState
+from agents.llm import DEFAULT_MODEL, llm_client, llm_configured
 from agents.tools.erp_tools import get_vendor_contracts
 from agents.tools.oms_tools import get_transfer_options
 
@@ -18,17 +19,16 @@ OptionsLookup = Callable[[str, str], list[dict[str, Any]] | None]
 RiskInterpreter = Callable[[dict[str, str]], dict[str, float]]
 
 MAX_RISK_PENALTY = 0.3
-RISK_MODEL = os.getenv("SOURCING_RISK_MODEL", "gpt-4.1-mini")
+RISK_MODEL = os.getenv("SOURCING_RISK_MODEL", DEFAULT_MODEL)
 
 
 def interpret_supplier_notes(notes: dict[str, str]) -> dict[str, float]:
     """Optional LLM step: turn unstructured news/emails about a vendor into a reliability penalty (0-0.3)."""
-    api_key = os.getenv("OPENAI_API_KEY")
-    if not api_key:
+    if not llm_configured():
         return {}
-    response = OpenAI(api_key=api_key).chat.completions.create(
+    response = llm_client().chat.completions.create(
         model=RISK_MODEL,
-        temperature=0,
+        reasoning_effort="low",
         response_format={"type": "json_object"},
         messages=[
             {

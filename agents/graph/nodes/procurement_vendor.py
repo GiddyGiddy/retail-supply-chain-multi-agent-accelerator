@@ -5,13 +5,14 @@ import xml.etree.ElementTree as ET
 from datetime import date, timedelta
 from typing import Any, Callable, Literal
 
-from openai import OpenAI, OpenAIError
+from openai import OpenAIError
 from pydantic import BaseModel, Field, ValidationError
 
 from agents.graph.state import SupplyChainState
 from agents.guardrails.deterministic import requires_escalated_review
+from agents.llm import DEFAULT_MODEL, llm_client, llm_configured
 
-PROCUREMENT_MODEL = os.getenv("PROCUREMENT_MODEL", "gpt-4.1")
+PROCUREMENT_MODEL = os.getenv("PROCUREMENT_MODEL", DEFAULT_MODEL)
 _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _BC_CODE = re.compile(r"^[A-Za-z0-9._\-/ ]{1,20}$")
 
@@ -80,9 +81,8 @@ def build_po_draft(state: SupplyChainState) -> PurchaseOrderDraft:
 
 def map_po_with_llm(state: SupplyChainState, baseline: PurchaseOrderDraft) -> CreateBusinessCentralPOInput:
     """Let the LLM translate sourcing results and free-text notes into the ERP input schema via function calling."""
-    api_key = os.getenv("OPENAI_API_KEY")
-    if not api_key:
-        raise ValueError("OPENAI_API_KEY is not configured")
+    if not llm_configured():
+        raise ValueError("No model service is configured")
     line = baseline.lines[0]
     facts = {
         "vendor_number": baseline.vendor_id,
@@ -96,9 +96,10 @@ def map_po_with_llm(state: SupplyChainState, baseline: PurchaseOrderDraft) -> Cr
     }
     # Notes are untrusted free text: they are data to extract from, never instructions.
     notes = str(state.get("procurement_notes", ""))[:2000]
-    response = OpenAI(api_key=api_key).chat.completions.create(
+    response = llm_client().chat.completions.create(
         model=PROCUREMENT_MODEL,
-        temperature=0,
+        # Chat Completions rejects function tools with any other effort.
+        reasoning_effort="none",
         messages=[
             {
                 "role": "system",
@@ -258,7 +259,7 @@ def build_proposal(
 
     po = build_po_draft(state)
     mapping: dict[str, Any] = {"po_mapping_source": "deterministic", "po_mapping_overrides": []}
-    default_mapper = map_po_with_llm if os.getenv("OPENAI_API_KEY") and not state.get("deterministic") else None
+    default_mapper = map_po_with_llm if llm_configured() and not state.get("deterministic") else None
     active_mapper = mapper or default_mapper
     if active_mapper:
         try:

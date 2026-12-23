@@ -63,7 +63,7 @@ export function PackingList({ account, onDraft }: { account: AccountInfo | null;
       <p className="eyebrow">FROM A SUPPLIER DOCUMENT</p>
       <h2>Draft rows from a packing list</h2>
       <p className="muted">
-        The document is sent to OpenAI, so remove names and other personal details where you can. The draft goes
+        The document is sent to the AI model, so remove names and other personal details where you can. The draft goes
         into the form below; nothing is stored until you submit it.
       </p>
       <div className="manifest-form">

@@ -41,11 +41,9 @@ def test_llm_planner_uses_configured_reasoning_model(monkeypatch) -> None:
             )
 
     class FakeOpenAI:
-        def __init__(self, *, api_key: str):
-            captured["api_key"] = api_key
-            self.chat = SimpleNamespace(completions=FakeCompletions())
+        chat = SimpleNamespace(completions=FakeCompletions())
 
-    monkeypatch.setattr(orchestrator, "OpenAI", FakeOpenAI)
+    monkeypatch.setattr(orchestrator, "llm_client", FakeOpenAI)
     plan = orchestrator._plan_with_llm("Prioritize winter replenishment.")
 
     assert plan.priority == "HIGH"

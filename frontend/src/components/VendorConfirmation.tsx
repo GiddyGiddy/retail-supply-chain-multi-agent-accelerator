@@ -77,7 +77,7 @@ export function VendorConfirmation({ approval, account, onChecked }: {
               onChange={(event) => setText(event.target.value)} />
           </label>
           <span className="muted">
-            The pasted text is sent to OpenAI. Remove names and other personal details first.
+            The pasted text is sent to the AI model. Remove names and other personal details first.
           </span>
           {error && <p className="error" role="alert">{error}</p>}
           <div className="actions">

@@ -38,9 +38,11 @@ postgres_admin_username = "supplyadmin"
 # bc_webhook_client_state_secret_name = "bc-webhook-client-state"
 # Track DHL shipments named in manifests. Create the Key Vault secret first.
 # dhl_api_key_secret_name = "dhl-api-key"
-# Check pasted supplier confirmations against the draft order (text goes to OpenAI).
+# Azure OpenAI (gpt-6-luna, EU data zone) instead of OpenAI; the app signs in with its managed identity.
+# azure_openai_enabled = false
+# Check pasted supplier confirmations against the draft order (text goes to the model service).
 # vendor_confirmation_enabled = false
-# Draft manifest rows from a supplier's packing list (document text goes to OpenAI).
+# Draft manifest rows from a supplier's packing list (document text goes to the model service).
 # packing_list_extraction_enabled = false
 # Stock by location for transfer advice (publish the AL extension 1.1 first).
 # location_planning_enabled = false
