@@ -42,3 +42,5 @@ postgres_admin_username = "supplyadmin"
 # vendor_confirmation_enabled = false
 # Draft manifest rows from a supplier's packing list (document text goes to OpenAI).
 # packing_list_extraction_enabled = false
+# Stock by location for transfer advice (publish the AL extension 1.1 first).
+# location_planning_enabled = false

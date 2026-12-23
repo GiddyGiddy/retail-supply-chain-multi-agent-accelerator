@@ -333,11 +333,34 @@ with and without the delay, and only the extra shortfall is reported. Lines
 that cannot be assessed are listed with a reason, so an empty result does not
 mean there is no risk.
 
-Limits: stock is not split by location; open sales orders are the only demand
-(no forecast, safety stock, reservations or production); only released purchase
-orders are counted as supply; and items whose purchase or sales lines use a unit
-other than the base unit are not assessed. Nothing is written to Business
-Central and no proposal is created.
+Limits: the affected sales orders are worked out from company-wide stock; open
+sales orders are the only demand (no forecast, safety stock, reservations or
+production); only released purchase orders are counted as supply; and items
+whose purchase or sales lines use a unit other than the base unit are not
+assessed. Nothing is written to Business Central and no proposal is created.
+
+#### Transfer advice between locations
+
+With `BC_LOCATION_PLANNING_ENABLED=true` (in Azure, `location_planning_enabled`)
+the check also looks at each location that a late purchase line was due at. If
+the delay leaves that location short, even when company-wide stock is enough, it
+names other locations with spare stock. **It only advises; no transfer order is
+created.**
+
+It needs version 1.1 of `business-central-extension/`, which adds read-only API
+objects for stock by location, stockkeeping units, open transfer lines and
+transfer route times. Reload the open PO lines after enabling it.
+
+- A source location keeps what its own open sales, outgoing transfers and safety
+  stock need: the stockkeeping unit's value, or the item card's if the location
+  has none. Stock still on its way to it is not counted.
+- Transit days come from the transfer route's shipping agent service, plus the
+  warehouse handling times. Without them the suggestion says the time is unknown.
+  Calendars and weekends are ignored.
+- Reservations, bins and variants are not considered. Stock without a location
+  is never suggested, because a transfer order needs a location at both ends;
+  for the same reason, lines without a location are not checked this way.
+- Overdue transfers that have not shipped are not counted as arriving.
 
 #### Live provider check
 

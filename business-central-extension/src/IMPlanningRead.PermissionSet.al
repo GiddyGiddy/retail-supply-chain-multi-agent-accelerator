@@ -8,5 +8,15 @@ permissionset 50001 "IM Planning Read"
         tabledata Vendor = R,
         tabledata "Item Vendor" = R,
         tabledata "General Ledger Setup" = R,
-        page "IM Item Planning API" = X;
+        tabledata "Item Ledger Entry" = R,
+        tabledata Location = R,
+        tabledata "Stockkeeping Unit" = R,
+        tabledata "Transfer Line" = R,
+        tabledata "Transfer Route" = R,
+        tabledata "Shipping Agent Services" = R,
+        page "IM Item Planning API" = X,
+        query "IM Location Stock API" = X,
+        page "IM Stockkeeping Unit API" = X,
+        query "IM Transfer Line API" = X,
+        page "IM Transfer Route API" = X;
 }

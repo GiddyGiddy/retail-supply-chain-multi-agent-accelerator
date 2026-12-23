@@ -475,6 +475,10 @@ resource "azurerm_container_app" "api" {
         name  = "PACKING_LIST_EXTRACTION_ENABLED"
         value = tostring(var.packing_list_extraction_enabled)
       }
+      env {
+        name  = "BC_LOCATION_PLANNING_ENABLED"
+        value = tostring(var.location_planning_enabled)
+      }
       # Tracks only the DHL shipments named in manifests; no paid or scoped sources are enabled here.
       dynamic "env" {
         for_each = var.dhl_api_key_secret_name == null ? {} : { EXTERNAL_CONTEXT_ENABLED = "true" }
@@ -518,6 +522,11 @@ resource "azurerm_container_app" "api" {
     precondition {
       condition     = !var.packing_list_extraction_enabled || var.openai_api_key != ""
       error_message = "Packing list reading needs an OpenAI API key."
+    }
+
+    precondition {
+      condition     = !var.location_planning_enabled || var.bc_reader != null
+      error_message = "Stock by location needs the reader."
     }
   }
 
