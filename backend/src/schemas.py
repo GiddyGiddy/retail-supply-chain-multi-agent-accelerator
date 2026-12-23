@@ -76,6 +76,21 @@ class PurchaseOrderDispatchResponse(BaseModel):
     recovery: PurchaseOrderDraftRecoveryResponse | None = None
 
 
+class VendorConfirmationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    text: str = Field(min_length=20, max_length=20000)
+
+
+class VendorConfirmationResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    checked_by: str
+    checked_at: datetime
+    result: dict
+
+
 class ApprovalResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -86,6 +101,7 @@ class ApprovalResponse(BaseModel):
     payload: dict
     created_at: datetime
     dispatch: PurchaseOrderDispatchResponse | None = None
+    confirmation: VendorConfirmationResponse | None = None
 
 
 class AgentInfo(BaseModel):

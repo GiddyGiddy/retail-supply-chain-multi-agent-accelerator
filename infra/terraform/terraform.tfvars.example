@@ -38,3 +38,5 @@ postgres_admin_username = "supplyadmin"
 # bc_webhook_client_state_secret_name = "bc-webhook-client-state"
 # Track DHL shipments named in manifests. Create the Key Vault secret first.
 # dhl_api_key_secret_name = "dhl-api-key"
+# Check pasted supplier confirmations against the draft order (text goes to OpenAI).
+# vendor_confirmation_enabled = false

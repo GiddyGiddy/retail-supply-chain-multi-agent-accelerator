@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { AccountInfo } from "@azure/msal-browser";
 import { apiRequest } from "../api";
 import { ApprovalTable } from "../components/ApprovalTable";
+import { VendorConfirmation } from "../components/VendorConfirmation";
 import { useApprovals } from "../hooks/useApprovals";
 import type { Approval, DispatchTarget, PurchaseOrderDispatch } from "../types";
 
@@ -222,6 +223,9 @@ export function ApprovalQueue({ account }: ApprovalQueueProps) {
         {!loading && !error && (
           <ApprovalTable approvals={approvals} busyId={busyId} attemptedIds={attemptedIds}
             replenishmentDispatch={target?.replenishment_dispatch === true}
+            confirmationPanel={target?.vendor_confirmation
+              ? (approval) => <VendorConfirmation approval={approval} account={account} onChecked={refresh} />
+              : undefined}
             onDecision={(approval, decision) => void decide(approval.id, decision)}
             onDispatch={(approval) => void dispatch(approval)}
             onReconcile={(approval) => void reconcile(approval)}

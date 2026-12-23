@@ -35,3 +35,4 @@ replenishment_schedule_enabled         = true
 sandbox_replenishment_dispatch_enabled = true
 bc_webhook_client_state_secret_name    = "bc-webhook-client-state"
 dhl_api_key_secret_name                = "dhl-api-key"
+vendor_confirmation_enabled            = true

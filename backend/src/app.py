@@ -1,7 +1,8 @@
 import asyncio
 import logging
+import os
 from contextlib import asynccontextmanager, suppress
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Annotated
 from uuid import UUID
@@ -20,6 +21,7 @@ from agents.graph.workflow import run_supply_chain_workflow
 from agents.external_context.manifest import ManifestSubmission
 from agents.external_context.resolvers import ShipmentResolver
 from agents.external_context.summarizer import summarize_approved_report
+from agents.vendor_confirmation import confirmation_enabled, extract_confirmation
 from src.allocation_validation import validate_allocations
 from src.auth import CurrentUser, get_current_user, require_approval_user
 from src.bc_webhooks import (
@@ -41,7 +43,7 @@ from src.manifests import (
 )
 from src.models import (
     Approval, BusinessCentralOrderSnapshot, ExternalContextReport, PurchaseOrderDispatch, ReplenishmentRun,
-    ShipmentManifestLine as ManifestLine,
+    ShipmentManifestLine as ManifestLine, VendorConfirmationCheck,
 )
 from src.open_proposals import find_open_proposal, lock_item_location
 from src.planning import PlanningError, load_planning, planning_path
@@ -62,7 +64,9 @@ from agents.tools.business_central import BusinessCentralConfig
 from src.schemas import (
     AgentInfo, AgentRunRequest, AgentRunResponse, ApprovalDecision, ApprovalResponse, ApprovedExternalReport,
     PurchaseOrderDispatchResponse, PurchaseOrderReconciliationRequest, PurchaseOrderDraftRecoveryRequest,
+    VendorConfirmationRequest, VendorConfirmationResponse,
 )
+from src.vendor_confirmation import compare
 
 logger = logging.getLogger(__name__)
 
@@ -545,6 +549,7 @@ def list_approvals(
             selectinload(Approval.dispatch).selectinload(PurchaseOrderDispatch.attempt),
             selectinload(Approval.dispatch).selectinload(PurchaseOrderDispatch.reconciliations),
             selectinload(Approval.dispatch).selectinload(PurchaseOrderDispatch.recovery),
+            selectinload(Approval.confirmations),
         )
         .order_by(Approval.created_at.desc())
     ).all())
@@ -622,6 +627,59 @@ def recover_approval(
     return recover_sandbox_draft(db, approval_id, user.subject, request.erp_order_id, request.attempt_started_at)
 
 
+@app.post("/api/approvals/{approval_id}/vendor-confirmation", response_model=VendorConfirmationResponse, status_code=201)
+def check_vendor_confirmation(
+    approval_id: str,
+    request: VendorConfirmationRequest,
+    user: Annotated[CurrentUser, Depends(require_approval_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> VendorConfirmationCheck:
+    """Compare a supplier's confirmation with the draft PO. Nothing is written to Business Central."""
+    if not confirmation_enabled():
+        raise HTTPException(status_code=503, detail="Vendor confirmation checks are not enabled")
+    approval = db.get(Approval, approval_id)
+    if approval is None:
+        raise HTTPException(status_code=404, detail="Approval not found")
+    dispatch = approval.dispatch
+    if dispatch is None or dispatch.status != "created" or not dispatch.attempt or not dispatch.attempt.erp_order_id:
+        raise HTTPException(status_code=409, detail="This proposal has no draft purchase order in Business Central")
+    payload = dispatch.approved_payload
+    config = BusinessCentralReadConfig.from_env()
+    try:
+        config.validate()
+        verify_sandbox_target(
+            BusinessCentralConfig(
+                tenant_id=config.tenant_id, client_id=config.client_id, client_secret=config.client_secret,
+                company_id=config.company_id, environment=config.environment,
+            ),
+            SandboxVerifierCredentials.from_env(),
+        )
+        with BusinessCentralReadClient(config) as client:
+            order = client.read_purchase_order(dispatch.attempt.erp_order_id)
+    except (BusinessCentralReadConfigError, SandboxVerificationError) as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except BusinessCentralReadError as error:
+        raise HTTPException(status_code=502, detail=str(error)) from error
+    try:
+        extraction = extract_confirmation(request.text, payload["sku"])
+    except (OpenAIError, ValueError) as error:
+        logger.warning("Vendor confirmation extraction failed: %s", type(error).__name__)
+        raise HTTPException(status_code=502, detail="The model request failed or returned unusable data") from error
+    requested = (payload.get("po_draft") or {}).get("requested_delivery_date")
+    check = VendorConfirmationCheck(
+        approval_id=approval.id, checked_by=user.subject,
+        result=compare(
+            order, extraction, sku=payload["sku"],
+            currency=order.currency_code or os.getenv("BC_LOCAL_CURRENCY", "") or payload["cost_currency"],
+            requested_date=date.fromisoformat(requested) if requested else None,
+        ),
+    )
+    db.add(check)
+    db.commit()
+    db.refresh(check)
+    return check
+
+
 @app.get("/api/sandbox/proposals/status")
 def sandbox_proposal_status(_: Annotated[CurrentUser, Depends(get_current_user)]) -> dict[str, bool]:
     return {"enabled": sandbox_proposals_enabled()}
@@ -636,6 +694,7 @@ def sandbox_dispatch_target(_: Annotated[CurrentUser, Depends(get_current_user)]
         "company_id": EXPECTED_COMPANY_ID,
         "replenishment_dispatch": live_sandbox_dispatch_enabled()
         and matches_sandbox_target(config.tenant_id, config.environment, config.company_id),
+        "vendor_confirmation": confirmation_enabled(),
     }
 
 

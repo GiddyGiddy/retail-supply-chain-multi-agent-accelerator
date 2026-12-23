@@ -467,6 +467,10 @@ resource "azurerm_container_app" "api" {
           secret_name = "bc-webhook-client-state"
         }
       }
+      env {
+        name  = "VENDOR_CONFIRMATION_ENABLED"
+        value = tostring(var.vendor_confirmation_enabled)
+      }
       # Tracks only the DHL shipments named in manifests; no paid or scoped sources are enabled here.
       dynamic "env" {
         for_each = var.dhl_api_key_secret_name == null ? {} : { EXTERNAL_CONTEXT_ENABLED = "true" }
@@ -500,6 +504,11 @@ resource "azurerm_container_app" "api" {
     precondition {
       condition     = var.bc_webhook_client_state_secret_name == null || var.bc_reader != null
       error_message = "Business Central webhooks need the reader."
+    }
+
+    precondition {
+      condition     = !var.vendor_confirmation_enabled || (var.bc_reader != null && var.openai_api_key != "")
+      error_message = "Vendor confirmation checks need the reader and an OpenAI API key."
     }
   }
 

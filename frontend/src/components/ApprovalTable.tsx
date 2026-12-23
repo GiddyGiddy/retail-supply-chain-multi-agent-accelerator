@@ -1,7 +1,9 @@
+import type { ReactNode } from "react";
 import type { Approval } from "../types";
 
 interface ApprovalTableProps {
   approvals: Approval[];
+  confirmationPanel?: (approval: Approval) => ReactNode;
   onDecision: (approval: Approval, decision: "approved" | "rejected") => void;
   onDispatch: (approval: Approval) => void;
   onReconcile: (approval: Approval) => void;
@@ -11,7 +13,7 @@ interface ApprovalTableProps {
   replenishmentDispatch: boolean;
 }
 
-export function ApprovalTable({ approvals, onDecision, onDispatch, onReconcile, onRecover, attemptedIds, busyId, replenishmentDispatch }: ApprovalTableProps) {
+export function ApprovalTable({ approvals, confirmationPanel, onDecision, onDispatch, onReconcile, onRecover, attemptedIds, busyId, replenishmentDispatch }: ApprovalTableProps) {
   if (approvals.length === 0) {
     return <div className="empty-state">No proposals yet. Run the agent workflow to create one.</div>;
   }
@@ -37,6 +39,7 @@ export function ApprovalTable({ approvals, onDecision, onDispatch, onReconcile, 
                     "Dispatch requires a separate sandbox enablement and target verification.",
                   )
                   : approval.summary}</span>
+                {approval.dispatch?.status === "created" && confirmationPanel?.(approval)}
               </td>
               <td>
                 <span className={`status-pill ${approval.status}`}>{approval.status}</span>

@@ -170,6 +170,12 @@ variable "dhl_api_key_secret_name" {
   }
 }
 
+variable "vendor_confirmation_enabled" {
+  description = "Allow approvers to check a pasted supplier confirmation against the draft order. The pasted text is sent to OpenAI."
+  type        = bool
+  default     = false
+}
+
 variable "api_image" {
   description = "Initial API image. CI/CD replaces it after the first deployment."
   type        = string
