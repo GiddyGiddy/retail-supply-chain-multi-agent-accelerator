@@ -51,8 +51,9 @@ still uses demo inputs; live data goes through
 ### Known gaps
 
 - Approving a vendor proposal records a held PO handoff; automatic dispatch is not enabled.
-- Live OpenAI calls are untested; the planner is active only once `openai-api-key` exists in Key Vault.
-- Vendor email sending and acknowledgement checks are placeholders.
+- Live OpenAI calls have only been tested for
+  [vendor confirmation checks](#vendor-confirmation-check).
+- Nothing emails suppliers or reads their replies; confirmations are checked only when pasted in.
 - `infra/k8s` is an unused alternative to Container Apps.
 ## Run locally
 
@@ -556,6 +557,26 @@ the API cannot lock Business Central against other editors. Failed, interrupted,
 or ambiguous recovery stays locked and must not be retried automatically.
 The queue shows the draft number or a reconciliation warning; a browser-session
 marker also prevents a repeat dispatch after an attempted request.
+
+### Vendor confirmation check
+
+Set `VENDOR_CONFIRMATION_ENABLED=true` and `OPENAI_API_KEY` (in Azure,
+`vendor_confirmation_enabled`). A proposal that has a draft PO in Business Central
+then offers **Check vendor confirmation** in the approval queue: paste the
+supplier's reply and it is compared with that draft as it is now, including any
+edits made there.
+
+A model (`VENDOR_CONFIRMATION_MODEL`, default `gpt-4.1-mini`) only extracts
+quantity, price, currency, unit, minimum order quantity, dates and extra terms.
+Code does the arithmetic and the comparison. A value is ignored unless its quote
+is literally in the pasted text and the value appears in that quote, and you are
+told to compare it by hand. **This does not prove the value was read correctly**:
+the model can pick the wrong number from the right sentence, or miss a condition.
+Read the confirmation before releasing the order.
+
+The pasted text is sent to OpenAI, so remove personal details first and check
+that your agreements allow it. The app stores the findings and short quotes, not
+the whole text. Nothing is written to Business Central.
 
 ## Authentication
 

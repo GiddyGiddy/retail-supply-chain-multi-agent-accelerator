@@ -15,6 +15,26 @@ export interface DispatchTarget {
   environment: string;
   company_id: string;
   replenishment_dispatch: boolean;
+  vendor_confirmation?: boolean;
+}
+
+export interface VendorConfirmationCheck {
+  id: string;
+  checked_by: string;
+  checked_at: string;
+  result: {
+    verdict: "differs" | "check" | "matches";
+    order_number: string;
+    item_number: string;
+    findings: {
+      field: string;
+      level: "differs" | "check" | "ok";
+      message: string;
+      ordered: string | null;
+      confirmed: string | null;
+      quote: string | null;
+    }[];
+  };
 }
 
 export interface Approval {
@@ -25,4 +45,5 @@ export interface Approval {
   payload: Record<string, unknown>;
   created_at: string;
   dispatch: PurchaseOrderDispatch | null;
+  confirmation?: VendorConfirmationCheck | null;
 }

@@ -24,6 +24,28 @@ class Approval(Base):
     dispatch: Mapped["PurchaseOrderDispatch | None"] = relationship(
         back_populates="approval", uselist=False
     )
+    confirmations: Mapped[list["VendorConfirmationCheck"]] = relationship(
+        order_by="VendorConfirmationCheck.checked_at"
+    )
+
+    @property
+    def confirmation(self) -> "VendorConfirmationCheck | None":
+        """The latest check of a supplier's confirmation."""
+        return self.confirmations[-1] if self.confirmations else None
+
+
+class VendorConfirmationCheck(Base):
+    """What a supplier confirmed compared with the draft order. The pasted text is not stored."""
+
+    __tablename__ = "vendor_confirmation_checks"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    approval_id: Mapped[str] = mapped_column(ForeignKey("approvals.id"), nullable=False, index=True)
+    checked_by: Mapped[str] = mapped_column(String(255), nullable=False)
+    checked_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+    result: Mapped[dict] = mapped_column(JSON, nullable=False)
 
 
 class ExternalContextRun(Base):

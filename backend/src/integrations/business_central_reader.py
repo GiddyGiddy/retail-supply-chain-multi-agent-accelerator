@@ -219,6 +219,25 @@ class OpenPurchaseOrders(BaseModel):
     demand_error: str | None = None
 
 
+class _DetailLine(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, allow_inf_nan=False)
+    item_number: str = Field(alias="lineObjectNumber")
+    quantity: Decimal
+    unit_cost: Decimal = Field(alias="directUnitCost")
+    unit_of_measure: str | None = Field(default=None, alias="unitOfMeasureCode")
+    expected_receipt_date: date | None = Field(default=None, alias="expectedReceiptDate")
+
+
+class PurchaseOrderDetail(BaseModel):
+    """One order with prices, for comparing with what the supplier confirmed."""
+
+    number: str
+    status: str
+    currency_code: str = ""
+    requested_date: date | None = None
+    lines: list[_DetailLine]
+
+
 class BusinessCentralReadClient:
     def __init__(
         self, config: BusinessCentralReadConfig, *, transport: httpx.BaseTransport | None = None
@@ -374,6 +393,32 @@ class BusinessCentralReadClient:
             requested_items=sorted(item_numbers), unreleased_receipts=unreleased_receipts,
             planning_rows=planning_rows,
         )
+
+    def read_purchase_order(self, order_id: str) -> PurchaseOrderDetail:
+        token = self._access_token()
+        try:
+            url = f"{self.config.company_url}/purchaseOrders({UUID(order_id)})"
+            response = self._http.get(url, headers={"Authorization": f"Bearer {token}"}, params={
+                "$select": "number,status,currencyCode,requestedReceiptDate",
+                "$expand": (
+                    "purchaseOrderLines($select=lineType,lineObjectNumber,quantity,directUnitCost,"
+                    "unitOfMeasureCode,expectedReceiptDate)"
+                ),
+            })
+            if response.status_code == 404:
+                raise BusinessCentralReadError("The purchase order no longer exists in Business Central")
+            response.raise_for_status()
+            body = json.loads(response.content, parse_float=Decimal)
+            rows = body["purchaseOrderLines"]
+            if "purchaseOrderLines@odata.nextLink" in body:
+                raise BusinessCentralReadError("Business Central returned incomplete order lines")
+            return PurchaseOrderDetail(
+                number=body["number"], status=body["status"], currency_code=body.get("currencyCode") or "",
+                requested_date=body.get("requestedReceiptDate"),
+                lines=[_DetailLine.model_validate(row) for row in rows if row.get("lineType") == "Item"],
+            )
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError) as error:
+            raise BusinessCentralReadError("Business Central purchase order could not be read") from error
 
     def list_open_item_orders(self) -> OpenPurchaseOrders:
         token = self._access_token()
