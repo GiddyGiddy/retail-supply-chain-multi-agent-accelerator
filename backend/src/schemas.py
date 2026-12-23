@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_serializer
+from pydantic import BaseModel, ConfigDict, Field, field_serializer, model_validator
 
 
 class AgentRunRequest(BaseModel):
@@ -74,6 +74,26 @@ class PurchaseOrderDispatchResponse(BaseModel):
     attempt: PurchaseOrderDispatchAttemptResponse | None = None
     reconciliations: list[PurchaseOrderReconciliationResponse] = Field(default_factory=list)
     recovery: PurchaseOrderDraftRecoveryResponse | None = None
+
+
+class PackingListRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    text: str | None = Field(default=None, min_length=20, max_length=40000)
+    # Base64 of a PDF of at most 5 MB.
+    pdf_base64: str | None = Field(default=None, max_length=6_700_000)
+
+    @model_validator(mode="after")
+    def one_source(self) -> "PackingListRequest":
+        if (self.text is None) == (self.pdf_base64 is None):
+            raise ValueError("Provide either text or a PDF")
+        return self
+
+
+class PackingListDraft(BaseModel):
+    csv: str
+    document_number: str | None
+    warnings: list[str]
 
 
 class VendorConfirmationRequest(BaseModel):

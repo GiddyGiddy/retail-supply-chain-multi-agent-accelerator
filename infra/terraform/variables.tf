@@ -176,6 +176,12 @@ variable "vendor_confirmation_enabled" {
   default     = false
 }
 
+variable "packing_list_extraction_enabled" {
+  description = "Allow approvers to draft manifest rows from a supplier's packing list. The document text is sent to OpenAI."
+  type        = bool
+  default     = false
+}
+
 variable "api_image" {
   description = "Initial API image. CI/CD replaces it after the first deployment."
   type        = string

@@ -192,6 +192,8 @@ def _parse_csv(text: str) -> list[ManifestLine]:
             ("master_bol", "container_number") if ocean else ("tracking_number", "sscc")
         )
         try:
+            if not values["po_line_no"].isdigit():
+                raise ValueError("po_line_no is missing or not a whole number")
             lines.append(ManifestLine.model_validate({
                 "source_allocation_id": values["allocation_id"], "po_number": values["po_number"],
                 "po_line_no": int(values["po_line_no"]), "item_sku": values["item_sku"],

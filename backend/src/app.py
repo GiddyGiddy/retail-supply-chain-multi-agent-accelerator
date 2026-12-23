@@ -21,8 +21,9 @@ from agents.graph.workflow import run_supply_chain_workflow
 from agents.external_context.manifest import ManifestSubmission
 from agents.external_context.resolvers import ShipmentResolver
 from agents.external_context.summarizer import summarize_approved_report
+from agents.packing_list import extraction_enabled, read_packing_list
 from agents.vendor_confirmation import confirmation_enabled, extract_confirmation
-from src.allocation_validation import validate_allocations
+from src.allocation_validation import latest_snapshot, validate_allocations
 from src.auth import CurrentUser, get_current_user, require_approval_user
 from src.bc_webhooks import (
     TOPIC as INVENTORY_TOPIC, WebhookRejected, change_event, client_state, subscription_loop, trigger_loop,
@@ -64,8 +65,9 @@ from agents.tools.business_central import BusinessCentralConfig
 from src.schemas import (
     AgentInfo, AgentRunRequest, AgentRunResponse, ApprovalDecision, ApprovalResponse, ApprovedExternalReport,
     PurchaseOrderDispatchResponse, PurchaseOrderReconciliationRequest, PurchaseOrderDraftRecoveryRequest,
-    VendorConfirmationRequest, VendorConfirmationResponse,
+    VendorConfirmationRequest, VendorConfirmationResponse, PackingListDraft, PackingListRequest,
 )
+from src.packing_list import draft_manifest, pdf_text
 from src.vendor_confirmation import compare
 
 logger = logging.getLogger(__name__)
@@ -365,6 +367,42 @@ def validate_shipment_manifests(
         db.rollback()
         logger.error("Could not validate shipment manifests")
         raise HTTPException(status_code=503, detail="Could not validate manifests") from error
+
+
+@app.get("/api/shipment-manifests/draft")
+def packing_list_status(_: Annotated[CurrentUser, Depends(require_approval_user)]) -> dict[str, bool]:
+    return {"enabled": extraction_enabled()}
+
+
+@app.post("/api/shipment-manifests/draft", response_model=PackingListDraft)
+def draft_from_packing_list(
+    request: PackingListRequest,
+    _: Annotated[CurrentUser, Depends(require_approval_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> PackingListDraft:
+    """Draft manifest rows from a supplier document. Nothing is stored; a person submits the rows."""
+    if not extraction_enabled():
+        raise HTTPException(status_code=503, detail="Packing list reading is not enabled")
+    try:
+        text = request.text if request.pdf_base64 is None else pdf_text(request.pdf_base64)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    try:
+        saved = latest_snapshot(db, manifest_scope_from_env())
+        snapshot = None if saved is None else OpenPurchaseOrders.model_validate(saved.snapshot)
+    except ManifestConfigError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except ValidationError:
+        snapshot = None
+    try:
+        document = read_packing_list(text)
+    except (OpenAIError, ValueError) as error:
+        logger.warning("Packing list extraction failed: %s", type(error).__name__)
+        raise HTTPException(status_code=502, detail="The model request failed or returned unusable data") from error
+    if not document.rows:
+        raise HTTPException(status_code=422, detail="No goods rows were found in the document")
+    draft, warnings = draft_manifest(document, snapshot)
+    return PackingListDraft(csv=draft, document_number=document.document_number, warnings=warnings)
 
 
 @app.get("/api/shipment-manifests/{manifest_pk}/lines", response_model=list[ManifestLineView])

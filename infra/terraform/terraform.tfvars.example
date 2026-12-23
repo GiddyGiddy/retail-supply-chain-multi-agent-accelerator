@@ -40,3 +40,5 @@ postgres_admin_username = "supplyadmin"
 # dhl_api_key_secret_name = "dhl-api-key"
 # Check pasted supplier confirmations against the draft order (text goes to OpenAI).
 # vendor_confirmation_enabled = false
+# Draft manifest rows from a supplier's packing list (document text goes to OpenAI).
+# packing_list_extraction_enabled = false

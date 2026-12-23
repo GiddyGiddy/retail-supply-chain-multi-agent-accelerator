@@ -52,7 +52,8 @@ still uses demo inputs; live data goes through
 
 - Approving a vendor proposal records a held PO handoff; automatic dispatch is not enabled.
 - Live OpenAI calls have only been tested for
-  [vendor confirmation checks](#vendor-confirmation-check).
+  [vendor confirmation checks](#vendor-confirmation-check) and
+  [packing list drafts](#shipment-manifests-allocation-claims).
 - Nothing emails suppliers or reads their replies; confirmations are checked only when pasted in.
 - `infra/k8s` is an unused alternative to Container Apps.
 ## Run locally
@@ -235,9 +236,24 @@ split across several containers or parcels, and one shipment can carry several P
   record the source type, submitter and receipt time. The raw file is not kept,
   only a hash of its normalized content.
 
+**Drafting from a packing list.** With `PACKING_LIST_EXTRACTION_ENABLED=true`
+and `OPENAI_API_KEY` (in Azure, `packing_list_extraction_enabled`), the
+Manifests page also accepts a supplier's packing list or invoice as a PDF (text
+only, at most 5 MB and 20 pages; scans are not read) or pasted text. A model
+(`PACKING_LIST_MODEL`, default `gpt-4.1-mini`) extracts the rows, and the result
+is placed in the form as CSV. **Nothing is stored until you check it and submit
+it**, after which resolving and validation work as for any manifest.
+
+The PO line number and unit come from the latest saved BC snapshot when one open
+line matches the order and item; quantities come only from the document. Values
+not found in the text are left empty and listed, container numbers are checked
+against their check digit, and a stated total is compared with the rows. **Rows
+can still be missed or a wrong number picked**, so compare every row with the
+document. Items shown only under the supplier's own numbers are not matched. The
+document, including any names and addresses in it, is sent to OpenAI.
+
 Stored rows start as **unverified claims** from the submitter. Two further steps
 act on them, both approver-only and both read-only toward providers and BC:
-
 1. **Resolve** (`POST /api/shipment-manifests/{id}/resolve`) looks up each
    distinct shipment key once (at most 50 per manifest) and records the outcome
    per row; `GET /api/shipment-manifests/{id}/lines` shows it.
