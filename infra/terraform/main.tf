@@ -271,6 +271,15 @@ resource "azurerm_container_app" "api" {
     }
   }
 
+  dynamic "secret" {
+    for_each = var.dhl_api_key_secret_name == null ? [] : [var.dhl_api_key_secret_name]
+    content {
+      name                = "dhl-api-key"
+      key_vault_secret_id = "${azurerm_key_vault.main.vault_uri}secrets/${secret.value}"
+      identity            = azurerm_user_assigned_identity.api.id
+    }
+  }
+
   ingress {
     external_enabled = true
     target_port      = 8000
@@ -456,6 +465,21 @@ resource "azurerm_container_app" "api" {
         content {
           name        = "BC_WEBHOOK_CLIENT_STATE"
           secret_name = "bc-webhook-client-state"
+        }
+      }
+      # Tracks only the DHL shipments named in manifests; no paid or scoped sources are enabled here.
+      dynamic "env" {
+        for_each = var.dhl_api_key_secret_name == null ? {} : { EXTERNAL_CONTEXT_ENABLED = "true" }
+        content {
+          name  = env.key
+          value = env.value
+        }
+      }
+      dynamic "env" {
+        for_each = var.dhl_api_key_secret_name == null ? [] : [var.dhl_api_key_secret_name]
+        content {
+          name        = "DHL_API_KEY"
+          secret_name = "dhl-api-key"
         }
       }
     }

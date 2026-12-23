@@ -36,3 +36,5 @@ postgres_admin_username = "supplyadmin"
 # Re-read Business Central soon after it changes. Create the Key Vault secret
 # first, with a long random value.
 # bc_webhook_client_state_secret_name = "bc-webhook-client-state"
+# Track DHL shipments named in manifests. Create the Key Vault secret first.
+# dhl_api_key_secret_name = "dhl-api-key"
