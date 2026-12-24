@@ -2,12 +2,12 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
 
-import src.decision_cards as cards_module
+import src.orchestrator.decision_cards as cards_module
 import test_allocation_validation as allocation_tests
-from src.external_context import get_latest
-from src.manifests import manifest_scope_from_env
+from src.external_context.collection import get_latest
+from src.data_quality.manifests import manifest_scope_from_env
 from src.models import Approval, DecisionCard
-from src.purchase_order_dispatch import _validated_draft
+from src.procurement_vendor.purchase_order_dispatch import _validated_draft
 from test_delay_impact import _bc, _day, _prepare, _sale, _track
 
 api = allocation_tests.api

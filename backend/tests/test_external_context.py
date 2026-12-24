@@ -17,10 +17,10 @@ from agents.external_context.client import collect
 from agents.external_context.scope import parse_scope
 from agents.external_context.shipment_mapping import ShipmentAllocationCandidate, unmatched_shipment_observation
 from src.database import Base
-from src.external_context import get_latest
+from src.external_context.collection import get_latest
 from src.integrations.shipment_allocations import stage_candidate
 from src.models import ExternalContextLiveRun, ExternalContextRun, ShipmentAllocationCandidateRecord
-import src.external_context as external_context
+import src.external_context.collection as external_context
 
 SHIPMENT_ID = "cfa01403-d76d-4e01-a551-17589083d7d7"
 

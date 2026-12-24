@@ -1,6 +1,6 @@
 """The seven agents shown to people, each with its jobs and how each job runs right now.
 
-This is the logical grouping. The jobs live in their own modules and LangGraph graphs.
+Each id is a node of the graph in workflow.py; the jobs' code lives in their own modules.
 """
 
 import os

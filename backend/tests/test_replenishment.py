@@ -11,7 +11,7 @@ from src.models import (
     Approval, BusinessCentralOrderSnapshot, PurchaseOrderDispatch, PurchaseOrderDispatchAttempt, ReplenishmentRun,
 )
 from src.planning import PlanningError, load_planning
-from src.replenishment import run_scheduled
+from src.demand_inventory.replenishment import run_scheduled
 from test_allocation_validation import _store_snapshot
 from test_business_central_reader import CLIENT, COMPANY, TENANT, _line, _order
 

@@ -1,21 +1,32 @@
+import asyncio
 import json
+import threading
 from datetime import date, timedelta
+from html import escape
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-import agents.graph.nodes.orchestrator as orchestrator
-from agents.graph.nodes.allocation_sourcing import allocate_sourcing
-from agents.graph.nodes.demand_inventory import assess_inventory, forecast_daily_demand
-from agents.graph.nodes.procurement_vendor import CreateBusinessCentralPOInput, build_proposal
+import agents.orchestrator.node as orchestrator
+from agents.allocation_sourcing.node import allocate_sourcing
+from agents.demand_inventory.node import assess_inventory, forecast_daily_demand
+from agents.graph.diagram import mermaid
 from agents.graph.registry import agent_catalog
-from agents.graph.nodes.orchestrator import (
+from agents.graph.workflow import (
+    AGENT_NODES,
+    arun_agent_job,
+    run_agent_job,
+    run_supply_chain_workflow,
+    supply_chain_graph,
+)
+from agents.guardrails.deterministic import requires_escalated_review
+from agents.orchestrator.node import (
     human_approval_hold,
     orchestrator_node,
     wrap_downstream,
 )
-from agents.graph.workflow import run_supply_chain_workflow
-from agents.guardrails.deterministic import requires_escalated_review
+from agents.procurement_vendor.node import CreateBusinessCentralPOInput, build_proposal
 
 
 def test_llm_planner_uses_configured_reasoning_model(monkeypatch) -> None:
@@ -311,6 +322,62 @@ def test_llm_mapping_can_refine_receipt_date_but_not_sourcing_facts(monkeypatch)
 
     broken = build_proposal(_po_state(), mapper=lambda s, b: (_ for _ in ()).throw(ValueError("bad")))
     assert broken["po_mapping_source"] == "deterministic"
+
+
+def test_every_catalog_agent_is_a_graph_node() -> None:
+    nodes = set(supply_chain_graph.get_graph().nodes)
+    assert {agent["id"] for agent in agent_catalog()} <= nodes
+
+
+def test_code_layout_and_diagrams_match_the_graph() -> None:
+    root = Path(__file__).resolve().parents[2]
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    assert f"```mermaid\n{mermaid()}\n```" in readme, "Update README.md from: python -m agents.graph.diagram"
+
+    svg = (root / "docs" / "solution-architecture.svg").read_text(encoding="utf-8")
+    for agent in agent_catalog():
+        assert f">{escape(agent['name'])}<" in svg
+        for folder in (root / "agents", root / "backend" / "src"):
+            assert (folder / agent["id"] / "__init__.py").is_file(), f"{folder.name}/{agent['id']} is missing"
+
+
+@pytest.mark.parametrize("agent", ["orchestrator", *AGENT_NODES])
+def test_a_job_runs_once_in_its_agents_node(agent) -> None:
+    calls = []
+    steps = [
+        node
+        for update in supply_chain_graph.stream(
+            {"agent": agent, "job": lambda: calls.append(threading.get_ident())}
+        )
+        for node in update
+    ]
+    assert len(calls) == 1
+    assert [step for step in steps if step != "orchestrator"] == (
+        ["prepare_run"] if agent == "orchestrator" else ["prepare_run", agent]
+    )
+
+
+def test_a_job_returns_its_result_and_passes_errors_through_unchanged() -> None:
+    result = object()
+    assert run_agent_job("data_quality", lambda: result) is result
+    assert asyncio.run(arun_agent_job("external_context", lambda: asyncio.sleep(0, result))) is result
+    # A job may run the replenishment plan through the same graph.
+    nested = run_agent_job("demand_inventory", run_supply_chain_workflow)
+    assert nested["status"] == "completed"
+
+    error = LookupError("not found")
+    calls = []
+
+    def fail():
+        calls.append(1)
+        raise error
+
+    with pytest.raises(LookupError) as raised:
+        run_agent_job("procurement_vendor", fail)
+    assert raised.value is error
+    assert calls == [1]
+    with pytest.raises(ValueError, match="Unknown agent"):
+        run_agent_job("unknown", lambda: None)
 
 
 def test_procurement_uses_sourcing_currency_and_rejects_llm_currency_change(monkeypatch) -> None:

@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from src.allocation_validation import max_age
+from src.data_quality.allocation_validation import max_age
 from src.models import Approval, BusinessCentralOrderSnapshot, ReplenishmentRun, ShipmentManifestLine
 
 BATCH = 500

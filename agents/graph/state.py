@@ -1,8 +1,14 @@
+from collections.abc import Callable
 from datetime import date
 from typing import Any, TypedDict
 
 
 class SupplyChainState(TypedDict, total=False):
+    # A trigger's job and the agent that owns it; unset for a replenishment plan.
+    agent: str
+    job: Callable[[], Any]
+    job_result: Any
+    job_done: bool
     command: str
     deterministic: bool
     unit_of_measure: str

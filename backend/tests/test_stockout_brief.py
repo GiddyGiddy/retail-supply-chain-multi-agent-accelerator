@@ -1,9 +1,9 @@
 import pytest
 from sqlalchemy import select
 
-import src.decision_cards as cards_module
+import src.orchestrator.decision_cards as cards_module
 import test_replenishment as replenishment_tests
-from agents import stockout_brief as brief_agent
+from agents.demand_inventory import stockout_brief as brief_agent
 from src.models import DecisionCard
 from test_allocation_validation import _store_snapshot
 from test_decision_cards import _cards, _short_snapshot
@@ -33,7 +33,7 @@ def test_a_draft_that_states_its_own_facts_is_refused(text):
 def test_a_proposal_explains_itself_with_calculated_figures_only(api, planning, monkeypatch):
     client, sessions = api
     drafts = ["Demand outruns stock: {order_quantity} {unit} of {item} are needed."]
-    monkeypatch.setattr("src.stockout_brief.write", lambda facts, template, required: drafts[0])
+    monkeypatch.setattr("src.demand_inventory.stockout_brief.write", lambda facts, template, required: drafts[0])
     _store_snapshot(sessions, _bc(stock="10"))
 
     _evaluate(client)
@@ -63,7 +63,7 @@ def test_a_delay_card_brief_is_written_in_the_background_and_follows_to_the_prop
     assert "moved 13 day(s)" in card["content"]["brief"]["text"]
 
     monkeypatch.setattr(
-        "src.stockout_brief.write",
+        "src.demand_inventory.stockout_brief.write",
         lambda *_: "{item} runs {short} short from {first_short_date} because {po_number} slipped to {revised}.",
     )
     cards_module.write_briefs(sessions)

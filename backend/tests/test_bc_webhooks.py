@@ -11,7 +11,7 @@ import src.bc_webhooks as webhooks
 import test_allocation_validation as allocation_tests
 from src.integrations.business_central_reader import BusinessCentralReadConfig, BusinessCentralReadError
 from src.models import ReplenishmentRun
-from src.replenishment import ReplenishmentReport, run_scheduled, run_triggered
+from src.demand_inventory.replenishment import ReplenishmentReport, run_scheduled, run_triggered
 from test_business_central_reader import CLIENT, COMPANY, TENANT
 
 api = allocation_tests.api

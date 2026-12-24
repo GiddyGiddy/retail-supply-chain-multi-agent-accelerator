@@ -6,7 +6,7 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from agents.external_context.manifest import ManifestSubmission, normalize
+from agents.data_quality.manifest import ManifestSubmission, normalize
 from src import auth
 from src.app import app
 from src.database import Base, get_db
@@ -238,7 +238,7 @@ AS_ID = "0b02015fc7fd4f3c8d5490cece4d124d"
 def _resolver(handler):
     import httpx
 
-    from agents.external_context.resolvers import ShipmentResolver
+    from agents.data_quality.resolvers import ShipmentResolver
 
     return ShipmentResolver(transport=httpx.MockTransport(handler))
 

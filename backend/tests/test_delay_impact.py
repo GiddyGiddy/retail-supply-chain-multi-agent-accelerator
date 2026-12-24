@@ -4,7 +4,7 @@ import pytest
 
 import src.app as api_app
 import test_allocation_validation as allocation_tests
-from src.external_context import collection_scope
+from src.external_context.collection import collection_scope
 from src.integrations.business_central_reader import OpenPurchaseOrders
 from src.models import ExternalContextLiveRun
 from test_allocation_validation import FakeResolver, _snapshot, _store_snapshot, _submit, _validate
