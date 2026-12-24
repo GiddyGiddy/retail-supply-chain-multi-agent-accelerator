@@ -211,7 +211,9 @@ defined**, and nothing is ingested by this application.
 The extension also publishes a read-only item planning page
 (`inventarmind/planning/v1.0`, entity set `itemPlanningParameters`, permission
 set `IM Planning Read`) used by
-[replenishment](#replenishment-from-business-central).
+[replenishment](#replenishment-from-business-central). Version 1.3 adds item
+units of measure (entity set `itemUnitsOfMeasure`, same API and permission set)
+for the [data hygiene watchdog](#data-hygiene-watchdog).
 
 The AL compiles against the BC 29.0 symbols with `CodeCop` and
 `PerTenantExtensionCop`, and has been published to the project sandbox, where the
@@ -518,7 +520,8 @@ date. No new proposal is made while one is open for the SKU, or for
 exception: if the shortage grows beyond a **pending** replenishment proposal, it
 is marked `superseded` and replaced by a larger one. If an approved proposal or a
 sent draft PO no longer covers demand, the dashboard shows a warning instead. An
-abandoned draft purchase order still counts as incoming, so delete stale drafts.
+abandoned draft purchase order still counts as incoming, so delete stale drafts;
+the [data hygiene watchdog](#data-hygiene-watchdog) finds them.
 
 Set `REPLENISHMENT_ENABLED=true` to sync and evaluate every
 `REPLENISHMENT_INTERVAL_HOURS` (default 6, 1-24). It needs the read-only settings
@@ -798,6 +801,43 @@ and limit it to the purchasing mailbox with Exchange Online
 without that limit it could read and send as any mailbox. The read app needs
 access to vendor cards. Supplier emails are sent to the model service and kept in
 the database until the case is closed. In Azure, set `negotiation_mail`.
+
+### Data hygiene watchdog
+
+Set `HYGIENE_ENABLED=true` (in Azure, `hygiene_enabled`) to check every
+`HYGIENE_INTERVAL_HOURS` (default 24, 1-168). **Check now** on the dashboard runs
+the same checks at any time.
+
+| Check | Found when | Proposed |
+| --- | --- | --- |
+| Stale draft | a draft purchase order has had no activity for `STALE_DRAFT_DAYS` (default 14), or is over a week past its expected date and idle for a week | delete it, ask the supplier or keep it; release it if the supplier already confirmed |
+| `unit_mismatch` | a manifest line is in a unit other than the order's | an `ALLOCATION_UOM_ALIASES` value, a corrected manifest, or ask the supplier |
+| `carrier_unmapped` | a tracked carrier code has no AfterShip slug | a `SHIPMENT_CARRIER_SLUGS` value, a corrected manifest, or ask the supplier |
+| Stuck operation | a purchase order send is unfinished after a day, the last three replenishment runs failed, or a supplier reply has waited two days | handle it in the app |
+
+Activity means a change to the draft in Business Central, or an approval, send,
+supplier confirmation or reply recorded by the app. Each stale draft shows how
+many units of shortage it hides by counting as incoming.
+
+Code finds each problem and builds every candidate fix, including the exact
+values. With a model (`HYGIENE_MODEL`, default `gpt-6-luna`), it picks one and
+explains why; without one, the first candidate is shown. It sees only new or
+changed findings, at most 20 a run, including their order, vendor and quantity
+figures and manifest tracking numbers.
+
+The watchdog never changes Business Central or the configuration: delete or
+release drafts yourself, and set the proposed variable and restart the API. A
+unit alias applies to every item, so one is proposed only when the two codes mean
+the same amount for every item on an open order that has both. The one action in
+the app is **Submit as next revision**, which submits a corrected
+[manifest](#shipment-manifests-allocation-claims) and validates it again. A
+dismissed finding stays hidden for 30 days unless its figures change.
+
+It needs the read-only [Business Central settings](#replenishment-from-business-central).
+Unit conversions also need version 1.3 of the extension published and
+`BC_PLANNING_API_ENABLED=true`. With `AFTERSHIP_API_KEY` set, carrier slugs are
+looked up from existing trackings (Terraform does not set this key). The panel
+lists anything that could not be checked.
 
 ## Authentication
 

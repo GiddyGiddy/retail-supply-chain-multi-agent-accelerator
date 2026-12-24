@@ -14,7 +14,7 @@ from openai import OpenAIError
 from pydantic import BaseModel, ConfigDict, ValidationError
 from sqlalchemy import select, update
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, selectinload, sessionmaker
 
 from agents.graph.registry import agent_catalog
 from agents.graph.workflow import DEMO_INPUTS, run_supply_chain_workflow
@@ -45,6 +45,10 @@ from src.exception_strategy import (
     exception_loop, list_cases, record_confirmation,
 )
 from src.external_context import get_latest as latest_external_context, scheduler as external_context_scheduler
+from src.hygiene import (
+    Sources as HygieneSources, apply_correction, dismiss as dismiss_finding, hygiene_loop,
+    overview as hygiene_overview, run as run_hygiene, run_slot as run_hygiene_slot,
+)
 from src.integrations.business_central_reader import (
     BusinessCentralReadClient, BusinessCentralReadConfig, BusinessCentralReadConfigError,
     BusinessCentralReadError, DemandSnapshot, OpenPurchaseOrders,
@@ -56,7 +60,7 @@ from src.manifests import (
 from src.models import (
     Approval, BusinessCentralOrderSnapshot, ExternalContextReport, PurchaseOrderDispatch, ReplenishmentRun,
     ShipmentManifestLine as ManifestLine, VendorConfirmationCheck, DecisionCard, ExceptionCase, PolicyLesson,
-    NegotiationCase,
+    NegotiationCase, HygieneFinding,
 )
 from src.open_proposals import find_open_proposal, lock_item_location
 from src.planning import PlanningError, load_planning, planning_path
@@ -84,7 +88,7 @@ from src.schemas import (
     VendorConfirmationRequest, VendorConfirmationResponse, PackingListDraft, PackingListRequest,
     DecisionCardResponse, DecisionRequest, ExceptionCaseResponse, ExceptionDecisionRequest,
     PolicyLessonResponse, PolicyLessonStatus, PolicyMemoryResponse, NegotiationExecuteRequest, NegotiationList,
-    NegotiationResponse,
+    NegotiationResponse, HygieneApplyRequest, HygieneFindingResponse, HygieneOverview,
 )
 from src.packing_list import draft_manifest, pdf_text
 from src.vendor_confirmation import compare, material_changes
@@ -169,6 +173,7 @@ async def lifespan(_: FastAPI):
         asyncio.create_task(negotiation_loop(
             SessionLocal, open_reader=_verified_reader, open_mail=_mail_client, refresh=_sync_snapshot,
         )),
+        asyncio.create_task(hygiene_loop(SessionLocal, _hygiene_run)),
     ]
     try:
         yield
@@ -780,6 +785,76 @@ def _draft_writer() -> BusinessCentralClient:
     except (NotImplementedError, SandboxVerificationError) as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
     return BusinessCentralClient(config)
+
+
+def _hygiene_run(db_factory=None) -> dict:
+    """One watchdog pass, reading Business Central and AfterShip where they are configured."""
+    factory = db_factory or SessionLocal
+    config = BusinessCentralReadConfig.from_env()
+    reading = True
+    try:
+        config.validate()
+    except BusinessCentralReadConfigError:
+        reading = False
+    with ShipmentResolver() as resolver:
+        if not reading:
+            return run_hygiene(factory, HygieneSources(aftership_slugs=resolver.aftership_slugs))
+        with _verified_reader() as client:
+            return run_hygiene(factory, HygieneSources(
+                draft_orders=client.list_draft_orders,
+                item_units=client.item_units if config.planning_api else None,
+                aftership_slugs=resolver.aftership_slugs,
+            ), refresh=_sync_snapshot)
+
+
+@app.get("/api/hygiene", response_model=HygieneOverview)
+def get_hygiene(
+    _: Annotated[CurrentUser, Depends(require_approval_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> dict:
+    return hygiene_overview(db)
+
+
+@app.post("/api/hygiene/run", response_model=HygieneOverview)
+def run_hygiene_now(
+    _: Annotated[CurrentUser, Depends(require_approval_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> dict:
+    """Check now, without waiting for the schedule."""
+    factory = sessionmaker(bind=db.get_bind(), expire_on_commit=False)
+    now = datetime.now(timezone.utc)
+    try:
+        run_hygiene_slot(factory, lambda: _hygiene_run(factory), slot=f"M{now:%y%m%d%H%M%S}")
+    except ManifestConfigError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    db.expire_all()
+    return hygiene_overview(db)
+
+
+@app.post("/api/hygiene/{finding_id}/dismiss", response_model=HygieneFindingResponse)
+def dismiss_hygiene_finding(
+    finding_id: str,
+    user: Annotated[CurrentUser, Depends(require_approval_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> HygieneFinding:
+    return dismiss_finding(db, finding_id, user.subject)
+
+
+@app.post("/api/hygiene/{finding_id}/apply", response_model=HygieneFindingResponse)
+def apply_hygiene_correction(
+    finding_id: str,
+    request: HygieneApplyRequest,
+    user: Annotated[CurrentUser, Depends(require_approval_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> HygieneFinding:
+    """Submit a proposed manifest correction as the next revision."""
+    try:
+        return apply_correction(
+            db, finding_id, request.candidate_id, user.subject, scope=manifest_scope_from_env(),
+            resolver=ShipmentResolver(),
+        )
+    except ManifestConfigError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
 
 
 @app.get("/api/negotiations", response_model=NegotiationList)

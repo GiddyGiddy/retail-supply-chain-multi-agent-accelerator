@@ -49,6 +49,9 @@ postgres_admin_username = "supplyadmin"
 # Read supplier replies from a purchasing mailbox and draft counter-offers.
 # negotiation_mail = { mailbox = "purchasing@example.com", tenant_id = "<tenant>", client_id = "<app>", secret_name = "graph-client-secret" }
 # negotiation_send_enabled = false
+# Daily check for stale drafts, failed manifest lines and stuck operations (publish
+# the AL extension 1.3 for unit conversions).
+# hygiene_enabled = false
 # Draft manifest rows from a supplier's packing list (document text goes to the model service).
 # packing_list_extraction_enabled = false
 # Stock by location for transfer advice (publish the AL extension 1.1 first).

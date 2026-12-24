@@ -278,6 +278,32 @@ class OpenPurchaseOrders(BaseModel):
     demand_error: str | None = None
 
 
+class DraftLineView(BaseModel):
+    item_number: str
+    quantity: Decimal
+    received_quantity: Decimal
+    unit_of_measure: str | None
+    expected_receipt_date: date | None
+
+
+class DraftOrderView(BaseModel):
+    """A purchase order not yet released, so still counted as incoming supply."""
+
+    number: str
+    status: str
+    vendor_number: str = ""
+    order_date: date | None = None
+    last_modified: datetime | None = None
+    lines: list[DraftLineView]
+
+
+class _ItemUnit(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, allow_inf_nan=False)
+    item_number: str = Field(alias="itemNumber")
+    code: str
+    quantity_per_unit: Decimal = Field(alias="quantityPerUnit", gt=0)
+
+
 class _DetailLine(BaseModel):
     model_config = ConfigDict(populate_by_name=True, allow_inf_nan=False)
     item_number: str = Field(alias="lineObjectNumber")
@@ -494,6 +520,50 @@ class BusinessCentralReadClient:
             requested_items=sorted(item_numbers), unreleased_receipts=unreleased_receipts,
             planning_rows=planning_rows, locations=locations, locations_error=locations_error,
         )
+
+    def list_draft_orders(self) -> list[DraftOrderView]:
+        """Unreleased purchase orders with something still to receive."""
+        token = self._access_token()
+        drafts = []
+        try:
+            headers = self._pages(
+                "purchaseOrders", token, fields="id,number,status,vendorNumber,orderDate,lastModifiedDateTime",
+                expand=f"purchaseOrderLines($select={PURCHASE_LINE_FIELDS})",
+            )
+            if len(headers) > MAX_ORDERS:
+                raise BusinessCentralReadError("Business Central order limit reached; results are incomplete")
+            for raw in headers:
+                order = _Order.model_validate(raw)
+                if order.status == "Open":
+                    continue
+                lines = [
+                    DraftLineView(**line.model_dump(include=set(DraftLineView.model_fields)))
+                    for line in self._item_lines(raw, order.id, token) if line.quantity > line.received_quantity
+                ]
+                if lines:
+                    drafts.append(DraftOrderView(
+                        number=order.number, status=order.status, vendor_number=raw.get("vendorNumber") or "",
+                        order_date=raw.get("orderDate") or None, last_modified=order.last_modified, lines=lines,
+                    ))
+        except ValidationError as error:
+            raise BusinessCentralReadError("Business Central returned invalid purchase order data") from error
+        return drafts
+
+    def item_units(self, item_numbers: set[str]) -> dict[str, dict[str, Decimal]]:
+        """Each item's units and how many base units one holds, from the extension's API page."""
+        token = self._access_token()
+        try:
+            rows = [
+                _ItemUnit.model_validate(raw)
+                for raw in self._pages("itemUnitsOfMeasure", token, fields=None, base=self.config.planning_url)
+            ]
+        except ValidationError as error:
+            raise BusinessCentralReadError("Business Central returned invalid unit data") from error
+        units: dict[str, dict[str, Decimal]] = {}
+        for row in rows:
+            if row.item_number in item_numbers:
+                units.setdefault(row.item_number, {})[row.code.strip().upper()] = row.quantity_per_unit
+        return units
 
     def read_vendor_email(self, number: str) -> str:
         """The email address on the vendor card, or "" if there is none."""

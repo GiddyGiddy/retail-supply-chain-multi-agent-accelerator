@@ -466,8 +466,8 @@ def order_position(
     return _position(item, snapshot, planning, today=today, drafts=True)
 
 
-def receipts_without(position: _Position, po_number: str, today: date) -> list[tuple[date, Decimal]]:
-    """Open receipts of every other order, so one order's schedule can be replaced."""
+def receipts_without(position: _Position, po_number: str | None, today: date) -> list[tuple[date, Decimal]]:
+    """Open receipts of every other order, so one order's schedule can be replaced; None keeps all."""
     return _receipts([pair for pair in position.receipts if pair[0] != po_number], today)
 
 

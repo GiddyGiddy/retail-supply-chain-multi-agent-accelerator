@@ -80,6 +80,22 @@ class ShipmentResolver:
         except ValueError:
             return Resolution("error", "invalid_response")
 
+    def aftership_slugs(self, tracking_number: str) -> set[str]:
+        """Which carriers AfterShip already tracks this number under; empty if unknown. Read-only."""
+        key = os.getenv("AFTERSHIP_API_KEY", "")
+        if not key:
+            return set()
+        body = self._get(
+            AFTERSHIP_TRACKINGS, {"as-api-key": key}, {"tracking_numbers": tracking_number, "limit": "10"},
+        )
+        try:
+            return {
+                str(item["slug"]).lower() for item in body["data"]["trackings"]
+                if _norm(item["tracking_number"]) == _norm(tracking_number)
+            }
+        except (KeyError, TypeError, AttributeError):
+            return set()
+
     def _terminal49(self, bol: str, scac: str) -> Resolution:
         key = os.getenv("TERMINAL49_API_KEY", "")
         if not key:

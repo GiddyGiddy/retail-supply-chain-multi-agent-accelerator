@@ -17,6 +17,7 @@ from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from agents.graph.nodes.demand_inventory import assess_inventory
 from agents.graph.state import SupplyChainState
 from agents.graph.workflow import run_supply_chain_workflow
 from src.allocation_validation import latest_snapshot, max_age
@@ -127,6 +128,15 @@ def _facts(item: PlanningItem, snapshot: OpenPurchaseOrders, today: date) -> Sup
             {**vendor.model_dump(), "approved": True, "approved_skus": [item.sku]} for vendor in item.vendors
         ],
     }
+
+
+def deficit(item: PlanningItem, snapshot: OpenPurchaseOrders, today: date) -> int | None:
+    """What replenishment would find missing for this item, or None if it cannot be netted."""
+    try:
+        facts = _facts(item, snapshot, today)
+    except _Skip:
+        return None
+    return assess_inventory(facts)["calculated_deficit"]
 
 
 def _supersede(db: Session, existing: Approval, quantity: int) -> int | None:
