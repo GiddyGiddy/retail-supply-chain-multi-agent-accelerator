@@ -7,10 +7,10 @@ import httpx
 import pytest
 from sqlalchemy import select
 
-import agents.graph.negotiation as agent
-import agents.split_offer as split_offer
-import src.negotiation as negotiation
-import src.policy_memory as policy_memory
+import agents.procurement_vendor.negotiation as agent
+import agents.procurement_vendor.split_offer as split_offer
+import src.procurement_vendor.negotiation as negotiation
+import src.policy_memory.lessons as policy_memory
 import test_allocation_validation as allocation_tests
 from agents.tools.business_central import BusinessCentralClient, BusinessCentralConfig
 from src.integrations.business_central_reader import PurchaseOrderDetail

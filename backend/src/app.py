@@ -17,35 +17,35 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, selectinload, sessionmaker
 
 from agents.graph.registry import agent_catalog
-from agents.graph.workflow import DEMO_INPUTS, run_supply_chain_workflow
-from agents.external_context.manifest import ManifestSubmission
-from agents.external_context.resolvers import ShipmentResolver
+from agents.graph.workflow import DEMO_INPUTS, run_agent_job, run_supply_chain_workflow
+from agents.data_quality.manifest import ManifestSubmission
+from agents.data_quality.packing_list import extraction_enabled, read_packing_list
+from agents.data_quality.resolvers import ShipmentResolver
 from agents.external_context.summarizer import summarize_approved_report
-from agents.packing_list import extraction_enabled, read_packing_list
-from agents.vendor_confirmation import confirmation_enabled, extract_confirmation
-from src.allocation_validation import latest_snapshot, validate_allocations
+from agents.procurement_vendor.vendor_confirmation import confirmation_enabled, extract_confirmation
+from src.data_quality.allocation_validation import latest_snapshot, validate_allocations
 from src.auth import CurrentUser, get_current_user, require_approval_user
 from src.bc_webhooks import (
     TOPIC as INVENTORY_TOPIC, WebhookRejected, change_event, client_state, subscription_loop, trigger_loop,
     webhooks_enabled,
 )
-from src.carrier_eta import carrier_eta_loop
+from src.external_context.carrier_eta import carrier_eta_loop
 from src.config.settings import settings
-from src.decision_cards import decide, decision_card_loop, list_cards, refresh as refresh_cards
+from src.orchestrator.decision_cards import decide, decision_card_loop, list_cards, refresh as refresh_cards
 from src.database import Base, SessionLocal, engine, get_db
-from src.delay_impact import DelayImpactReport, delay_impacts
+from src.demand_inventory.delay_impact import DelayImpactReport, delay_impacts
 from src.event_bus import event_bus
 from src.integrations.graph_mail import GraphMailClient, MailConfig, MailError
-from src.negotiation import (
+from src.procurement_vendor.negotiation import (
     cases as negotiation_cases, dismiss as dismiss_negotiation, enabled as negotiation_enabled,
     execute as execute_negotiation, negotiation_loop, send_enabled as negotiation_send_enabled,
 )
-from src.exception_strategy import (
+from src.orchestrator.exception_strategy import (
     decide as decide_exception, detect_delays, detect_demand_spikes, enabled as exception_strategy_enabled,
     exception_loop, list_cases, record_confirmation,
 )
-from src.external_context import get_latest as latest_external_context, scheduler as external_context_scheduler
-from src.hygiene import (
+from src.external_context.collection import get_latest as latest_external_context, scheduler as external_context_scheduler
+from src.data_quality.hygiene import (
     Sources as HygieneSources, apply_correction, dismiss as dismiss_finding, hygiene_loop,
     overview as hygiene_overview, run as run_hygiene, run_slot as run_hygiene_slot,
 )
@@ -53,7 +53,7 @@ from src.integrations.business_central_reader import (
     BusinessCentralReadClient, BusinessCentralReadConfig, BusinessCentralReadConfigError,
     BusinessCentralReadError, DemandSnapshot, OpenPurchaseOrders,
 )
-from src.manifests import (
+from src.data_quality.manifests import (
     ManifestConfigError, ManifestConflict, ManifestNotFound, current_manifests, manifest_lines,
     manifest_scope_from_env, resolve_manifest, submit_manifest,
 )
@@ -64,19 +64,19 @@ from src.models import (
 )
 from src.open_proposals import find_open_proposal, lock_item_location
 from src.planning import PlanningError, load_planning, planning_path
-from src.policy_memory import (
+from src.policy_memory.lessons import (
     enabled as policy_memory_enabled, memory as policy_memory, policy_loop, record_rejection, relevant_lessons,
     watch_drafts,
 )
-from src.purchase_order_dispatch import (
+from src.procurement_vendor.purchase_order_dispatch import (
     dispatch_held_order, live_sandbox_dispatch_enabled, reconcile_sandbox_order, recover_sandbox_draft,
 )
-from src.replenishment import (
+from src.demand_inventory.replenishment import (
     ReplenishmentReport, evaluate, interval_hours, planned_skus, run_scheduled, run_trigger, run_triggered,
     schedule_enabled, scheduler as replenishment_scheduler,
 )
 from src.retention import purge_expired
-from src.sandbox_proposal import build_sandbox_proposal, sandbox_proposals_enabled
+from src.procurement_vendor.sandbox_proposal import build_sandbox_proposal, sandbox_proposals_enabled
 from src.sandbox_target import (
     EXPECTED_COMPANY_ID, EXPECTED_ENVIRONMENT, SandboxVerificationError, SandboxVerifierCredentials,
     matches_sandbox_target, verify_sandbox_target,
@@ -90,8 +90,8 @@ from src.schemas import (
     PolicyLessonResponse, PolicyLessonStatus, PolicyMemoryResponse, NegotiationExecuteRequest, NegotiationList,
     NegotiationResponse, HygieneApplyRequest, HygieneFindingResponse, HygieneOverview,
 )
-from src.packing_list import draft_manifest, pdf_text
-from src.vendor_confirmation import compare, material_changes
+from src.data_quality.packing_list import draft_manifest, pdf_text
+from src.procurement_vendor.vendor_confirmation import compare, material_changes
 
 logger = logging.getLogger(__name__)
 
@@ -394,7 +394,7 @@ def validate_shipment_manifests(
 ) -> dict:
     """Re-check all current manifest rows against the latest saved BC snapshot. No BC call is made."""
     try:
-        return validate_allocations(db, manifest_scope_from_env())
+        return run_agent_job("data_quality", lambda: validate_allocations(db, manifest_scope_from_env()))
     except ManifestConfigError as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
     except SQLAlchemyError as error:
@@ -410,7 +410,7 @@ def get_decision_cards(
 ) -> list[DecisionCard]:
     """Refresh the cards from saved data, then list them. No provider or Business Central call is made."""
     try:
-        refresh_cards(db, manifest_scope_from_env(), latest_external_context(db))
+        run_agent_job("orchestrator", lambda: refresh_cards(db, manifest_scope_from_env(), latest_external_context(db)))
         return list_cards(db)
     except ManifestConfigError as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
@@ -467,7 +467,7 @@ def draft_from_packing_list(
     except ValidationError:
         snapshot = None
     try:
-        document = read_packing_list(text)
+        document = run_agent_job("data_quality", lambda: read_packing_list(text))
     except (OpenAIError, ValueError) as error:
         logger.warning("Packing list extraction failed: %s", type(error).__name__)
         raise HTTPException(status_code=502, detail="The model request failed or returned unusable data") from error
@@ -500,7 +500,7 @@ def resolve_shipment_manifest(
     try:
         scope = manifest_scope_from_env()
         with ShipmentResolver() as resolver:
-            return resolve_manifest(db, scope, manifest_pk, resolver)
+            return run_agent_job("data_quality", lambda: resolve_manifest(db, scope, manifest_pk, resolver))
     except ManifestConfigError as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
     except ManifestNotFound as error:
@@ -524,7 +524,7 @@ def list_delay_impacts(
     try:
         scope = manifest_scope_from_env()
         context = latest_external_context(db)
-        report = delay_impacts(db, scope, context)
+        report = run_agent_job("demand_inventory", lambda: delay_impacts(db, scope, context))
     except ManifestConfigError as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
     except SQLAlchemyError as error:
@@ -565,11 +565,11 @@ def _sync_evaluate_and_check_spikes(db: Session) -> ReplenishmentReport:
 
 
 def _scheduled_replenishment() -> None:
-    run_scheduled(SessionLocal, _sync_and_evaluate)
+    run_agent_job("demand_inventory", lambda: run_scheduled(SessionLocal, _sync_and_evaluate))
 
 
 def _triggered_replenishment() -> bool:
-    return run_triggered(SessionLocal, _sync_evaluate_and_check_spikes)
+    return run_agent_job("demand_inventory", lambda: run_triggered(SessionLocal, _sync_evaluate_and_check_spikes))
 
 
 MAX_WEBHOOK_BYTES = 1_000_000
@@ -612,7 +612,7 @@ def evaluate_replenishment(
 ) -> ReplenishmentReport:
     """Propose orders for planned items from the saved snapshot; no Business Central call is made."""
     try:
-        return _evaluate_replenishment(db)
+        return run_agent_job("demand_inventory", lambda: _evaluate_replenishment(db))
     except (ManifestConfigError, PlanningError) as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
     except SQLAlchemyError as error:
@@ -649,7 +649,7 @@ def summarize_external_report(
     if report.expires_at <= report.observed_at:
         raise HTTPException(status_code=422, detail="Report expiry must follow its observation time")
     try:
-        result = summarize_approved_report(report.text)
+        result = run_agent_job("external_context", lambda: summarize_approved_report(report.text))
     except RuntimeError as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
     except (OpenAIError, ValidationError, ValueError, IndexError):
@@ -769,7 +769,7 @@ async def decide_approval(
         # Scheduled evaluation reads this so a rejection is not immediately re-proposed.
         approval.payload = {**approval.payload, "rejected_at": datetime.now(timezone.utc).isoformat()}
         if policy_memory_enabled():
-            record_rejection(db, approval, decision.notes, user.subject)
+            run_agent_job("policy_memory", lambda: record_rejection(db, approval, decision.notes, user.subject))
     if decision.decision == "approved" and approval.payload.get("sourcing_strategy") == "VENDOR_PO":
         db.add(PurchaseOrderDispatch(
             approval_id=approval.id,
@@ -879,7 +879,9 @@ def run_hygiene_now(
     factory = sessionmaker(bind=db.get_bind(), expire_on_commit=False)
     now = datetime.now(timezone.utc)
     try:
-        run_hygiene_slot(factory, lambda: _hygiene_run(factory), slot=f"M{now:%y%m%d%H%M%S}")
+        run_agent_job("data_quality", lambda: run_hygiene_slot(
+            factory, lambda: _hygiene_run(factory), slot=f"M{now:%y%m%d%H%M%S}",
+        ))
     except ManifestConfigError as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
     db.expire_all()
@@ -1031,7 +1033,7 @@ def check_vendor_confirmation(
     except BusinessCentralReadError as error:
         raise HTTPException(status_code=502, detail=str(error)) from error
     try:
-        extraction = extract_confirmation(request.text, payload["sku"])
+        extraction = run_agent_job("procurement_vendor", lambda: extract_confirmation(request.text, payload["sku"]))
     except (OpenAIError, ValueError) as error:
         logger.warning("Vendor confirmation extraction failed: %s", type(error).__name__)
         raise HTTPException(status_code=502, detail="The model request failed or returned unusable data") from error

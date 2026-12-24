@@ -32,39 +32,51 @@ InventarMind is deployed to Azure (resource group `rg-inventarmind`, Sweden Cent
 
 ### Agents
 
-The system is described as seven agents. This is a logical grouping: their jobs
-live in separate modules and three LangGraph graphs (replenishment, exception
-trade-offs and supplier negotiation). The dashboard's **Agent operations** panel
-shows whether each job uses the model, runs on code alone or is off.
+The system has seven agents, each a node in one LangGraph graph
+([`agents/graph/workflow.py`](agents/graph/workflow.py)). Every trigger (API
+request or background loop) enters that graph and the Supervisor routes it: a
+replenishment plan passes through Demand & Inventory, Allocation & Sourcing and
+Procurement & Vendor, and any other job goes to the node of the agent that owns it.
+Each agent has the same folder name in two places: `agents/<agent>/` holds its
+graph node and model code, `backend/src/<agent>/` the parts that need the database.
+What every agent shares (app, models, netting, planning parameters, integrations)
+is at the top of `backend/src/`. Exception trade-offs and supplier negotiation run
+as their own graphs inside their agent's node. The dashboard's **Agent
+operations** panel shows whether each job uses the model, runs on code alone or is
+off.
+
+The diagram is generated from the graph. After changing the graph or the agent
+catalog, run `python -m agents.graph.diagram` and paste its output here; a test
+fails while they differ.
 
 ```mermaid
 flowchart TD
     BC["Business Central"]
     IN["Manifests and outside sources"]
-    EXT["External Context & Risk"]
-    DQ["Data Quality"]
-    SUP["Supervisor / Orchestrator"]
-    DEM["Demand & Inventory"]
-    SRC["Allocation & Sourcing"]
-    PRO["Procurement & Vendor"]
-    YOU{"You approve"}
-    MEM["Policy Memory"]
-
-    IN --> EXT
-    IN --> DQ
-    BC --> DQ
-    BC --> SUP
-    EXT --> SUP
-    DQ --> SUP
-    SUP <--> DEM
-    SUP <--> SRC
-    SUP <--> PRO
-    SUP --> YOU
-    PRO --> YOU
-    YOU -->|"draft orders"| BC
-    YOU --> MEM
-    MEM -. "lessons" .-> SUP
-    MEM -. "lessons" .-> SRC
+    TRIG["API requests and background loops"]
+    BC --> TRIG
+    IN --> TRIG
+    TRIG --> orchestrator
+    orchestrator["Supervisor / Orchestrator"]
+    demand_inventory["Demand & Inventory"]
+    allocation_sourcing["Allocation & Sourcing"]
+    procurement_vendor["Procurement & Vendor"]
+    external_context["External Context & Risk"]
+    data_quality["Data Quality"]
+    policy_memory["Policy Memory"]
+    human_approval_hold{"You approve"}
+    orchestrator <-->|"plan step 1"| demand_inventory
+    orchestrator <-->|"plan step 2"| allocation_sourcing
+    orchestrator <-->|"plan step 3"| procurement_vendor
+    orchestrator <--> external_context
+    orchestrator <--> data_quality
+    orchestrator <--> policy_memory
+    orchestrator -->|"when review is needed"| human_approval_hold
+    procurement_vendor --> human_approval_hold
+    human_approval_hold -->|"draft orders"| BC
+    human_approval_hold --> policy_memory
+    policy_memory -. "lessons" .-> orchestrator
+    policy_memory -. "lessons" .-> allocation_sourcing
 ```
 
 | Agent | Jobs | What the model (`gpt-6-luna`) does |
@@ -1057,8 +1069,10 @@ separate service-to-service identities and Key Vault secrets, described in
 
 ```text
 frontend/                 React HITL dashboard and approval queue
-backend/src/              FastAPI routes, database, Kafka producer and consumer
-agents/                   LangGraph state, workflow, nodes, and agent tools
+backend/src/              FastAPI app and database; backend/src/<agent>/ holds each agent's data side
+agents/graph/             The one LangGraph graph, its state and the agent catalog
+agents/<agent>/           One folder per agent (orchestrator, demand_inventory, ...)
+agents/guardrails/, tools/  Shared rules and ERP adapters
 infra/terraform/          Azure infrastructure (Container Apps, PostgreSQL, Event Hubs, Key Vault)
 infra/k8s/                 Kubernetes manifests
 .github/workflows/         Image build and Container Apps deploy (OIDC)

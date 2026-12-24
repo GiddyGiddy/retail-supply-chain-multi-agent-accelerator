@@ -5,11 +5,11 @@ import pytest
 
 import src.app as api_app
 import test_replenishment as replenishment_tests
-from src.forecast import baseline_forecast, item_forecast, smooth
+from src.demand_inventory.forecast import baseline_forecast, item_forecast, smooth
 from src.integrations.business_central_reader import (
     BusinessCentralReadClient, BusinessCentralReadError, DemandSnapshot,
 )
-from src.projection import project
+from src.demand_inventory.projection import project
 from test_allocation_validation import _store_snapshot
 from test_business_central_reader import CLIENT, COMPANY, TENANT
 from test_delay_impact import _bc as delayed_bc, _day, _prepare, _sale, _track

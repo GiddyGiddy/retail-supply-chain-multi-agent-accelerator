@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
-from src import purchase_order_dispatch
+from src.procurement_vendor import purchase_order_dispatch
 from src.app import app, event_bus
 from src.auth import CurrentUser, require_approval_user
 from src.database import Base, get_db

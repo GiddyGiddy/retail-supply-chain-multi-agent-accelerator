@@ -4,7 +4,7 @@ from datetime import date
 import httpx
 import pytest
 
-import agents.vendor_confirmation as extraction_module
+import agents.procurement_vendor.vendor_confirmation as extraction_module
 import src.app as api_app
 import test_allocation_validation as allocation_tests
 from src.integrations.business_central_reader import BusinessCentralReadClient

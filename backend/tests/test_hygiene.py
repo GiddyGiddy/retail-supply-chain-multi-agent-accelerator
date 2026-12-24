@@ -7,11 +7,11 @@ import httpx
 import pytest
 from sqlalchemy import select
 
-import agents.hygiene_agent as agent
-import src.hygiene as hygiene
+import agents.data_quality.hygiene_agent as agent
+import src.data_quality.hygiene as hygiene
 import test_allocation_validation as allocation_tests
 import test_replenishment as replenishment_tests
-from agents.external_context.resolvers import ShipmentResolver
+from agents.data_quality.resolvers import ShipmentResolver
 from src.integrations.business_central_reader import (
     BusinessCentralReadClient, BusinessCentralReadConfig, DraftOrderView,
 )

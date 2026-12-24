@@ -4,8 +4,8 @@ import pytest
 
 import src.app as api_app
 import test_replenishment as replenishment_tests
-from agents.demand_scenario import Proposal
-from src.demand_scenario import daily_increase, evidence_for, extra_units, validate
+from agents.demand_inventory.demand_scenario import Proposal
+from src.demand_inventory.demand_scenario import daily_increase, evidence_for, extra_units, validate
 from src.models import ExternalContextReport, PurchaseOrderDispatch
 from test_allocation_validation import _store_snapshot
 from test_replenishment import _approvals, _bc, _day, _evaluate, _item
@@ -45,7 +45,7 @@ def _model(monkeypatch, level="high", quote="heatwave promotion", days=13):
             for item in facts["evidence"]
         ]
 
-    monkeypatch.setattr("src.demand_scenario.propose", propose)
+    monkeypatch.setattr("src.demand_inventory.demand_scenario.propose", propose)
     return asked
 
 

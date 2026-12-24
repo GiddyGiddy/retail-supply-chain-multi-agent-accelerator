@@ -11,12 +11,12 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from agents.tools.business_central import BusinessCentralClient, BusinessCentralConfig, BusinessCentralError
-from src import purchase_order_dispatch
+from src.procurement_vendor import purchase_order_dispatch
 from src.app import app
 from src.auth import CurrentUser, get_current_user, require_approval_user
 from src.database import Base, get_db
 from src.models import Approval, PurchaseOrderDispatch, PurchaseOrderDispatchAttempt, PurchaseOrderDraftRecovery
-from src.sandbox_proposal import build_sandbox_proposal
+from src.procurement_vendor.sandbox_proposal import build_sandbox_proposal
 
 ORDER_ID = "ed2799d8-dede-f111-84e4-70a8a514159d"
 APPROVAL_ID = "11111111-1111-4111-8111-111111111111"

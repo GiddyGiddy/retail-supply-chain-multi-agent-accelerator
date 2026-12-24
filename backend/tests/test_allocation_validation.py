@@ -8,7 +8,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 import src.app as api_app
-from agents.external_context.resolvers import Resolution
+from agents.data_quality.resolvers import Resolution
 from src import auth
 from src.app import app
 from src.database import Base, get_db

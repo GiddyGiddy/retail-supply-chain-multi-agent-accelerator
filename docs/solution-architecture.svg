@@ -121,7 +121,7 @@
 <rect x="500" y="274" width="680" height="92" rx="10" fill="#f5f0ff" stroke="#7c3aed" stroke-width="2" stroke-dasharray="6 4"/>
 <use href="#ic-agent" x="512" y="286" width="36" height="36"/>
 <text x="558" y="300" class="t">Supervisor / Orchestrator</text>
-<text x="558" y="320" class="s">plans and routes the replenishment graph; retries twice, then human review</text>
+<text x="558" y="320" class="s">every trigger enters here and is routed; runs the replenishment plan in order</text>
 <text x="558" y="336" class="s">ranks exception options (model); delay decision cards (code)</text>
 <text x="1170" y="358" class="tag" text-anchor="end" fill="#7c3aed">agent - LLM</text>
 <rect x="500" y="378" width="335" height="92" rx="10" fill="#f5f0ff" stroke="#7c3aed" stroke-width="2" stroke-dasharray="6 4"/>

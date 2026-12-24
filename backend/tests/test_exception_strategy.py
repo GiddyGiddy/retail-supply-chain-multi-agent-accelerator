@@ -5,18 +5,18 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import select
 
-import agents.graph.trade_off as trade_off
-import agents.vendor_confirmation as extraction_module
-import src.exception_options as exception_options
+import agents.orchestrator.trade_off as trade_off
+import agents.procurement_vendor.vendor_confirmation as extraction_module
+import src.orchestrator.exception_options as exception_options
 import test_allocation_validation as allocation_tests
 import test_vendor_confirmation as vendor_tests
-from src.exception_strategy import analyze_queued, detect_demand_spikes
-from src.external_context import get_latest
+from src.orchestrator.exception_strategy import analyze_queued, detect_demand_spikes
+from src.external_context.collection import get_latest
 from src.integrations.business_central_reader import OpenPurchaseOrders
-from src.manifests import manifest_scope_from_env
+from src.data_quality.manifests import manifest_scope_from_env
 from src.models import Approval, BusinessCentralOrderSnapshot, ExceptionCase, ExternalContextLiveRun
 from src.planning import load_planning
-from src.purchase_order_dispatch import _validated_draft
+from src.procurement_vendor.purchase_order_dispatch import _validated_draft
 from test_allocation_validation import _store_snapshot
 from test_delay_impact import _bc, _day, _po, _prepare, _sale, _track
 from test_vendor_confirmation import EMAIL, _model_answer

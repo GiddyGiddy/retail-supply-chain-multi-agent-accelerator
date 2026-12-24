@@ -5,10 +5,10 @@ import json
 
 import pytest
 
-import agents.packing_list as extraction_module
+import agents.data_quality.packing_list as extraction_module
 import test_allocation_validation as allocation_tests
-from agents.external_context.manifest import parse_csv
-from src.packing_list import pdf_text
+from agents.data_quality.manifest import parse_csv
+from src.data_quality.packing_list import pdf_text
 from test_allocation_validation import _store_snapshot
 from test_replenishment import _bc, _po_line
 

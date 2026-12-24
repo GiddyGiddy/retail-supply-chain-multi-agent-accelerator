@@ -4,9 +4,9 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import select
 
 import src.app as api_app
-import src.external_context as external_context
+import src.external_context.collection as external_context
 import test_allocation_validation as allocation_tests
-from agents.external_context.resolvers import Resolution
+from agents.data_quality.resolvers import Resolution
 from src.models import ShipmentManifestLine
 from test_allocation_validation import FakeResolver, _lines, _snapshot, _store_snapshot, _submit, _validate
 

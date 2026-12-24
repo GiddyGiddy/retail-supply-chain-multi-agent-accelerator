@@ -1,15 +1,45 @@
+"""The one graph of the system: a node per agent, entered by every trigger.
+
+A replenishment run is planned by the Supervisor (orchestrator) and passes through Demand &
+Inventory, Allocation & Sourcing and Procurement & Vendor. Any other trigger dispatches a job,
+(run_agent_job), which the Supervisor routes to the node of the agent that owns it.
+
+Each agent's code is in agents/<id>/.
+"""
+
+import inspect
+from collections.abc import Awaitable, Callable
+from typing import Any, TypeVar
+
+from langchain_core.runnables import RunnableLambda
 from langgraph.graph import END, START, StateGraph
 
-from agents.graph.nodes.allocation_sourcing import allocate_sourcing
-from agents.graph.nodes.demand_inventory import assess_inventory
-from agents.graph.nodes.orchestrator import (
+from agents.allocation_sourcing.node import allocate_sourcing
+from agents.demand_inventory.node import assess_inventory
+from agents.graph.state import SupplyChainState
+from agents.orchestrator.node import (
     human_approval_hold,
     initialize_run,
     orchestrator_node,
     wrap_downstream,
 )
-from agents.graph.nodes.procurement_vendor import build_proposal
-from agents.graph.state import SupplyChainState
+from agents.procurement_vendor.node import build_proposal
+
+T = TypeVar("T")
+
+# Besides the Supervisor itself. The ids match the agent catalog in registry.py.
+AGENT_NODES = (
+    "demand_inventory", "allocation_sourcing", "procurement_vendor",
+    "external_context", "data_quality", "policy_memory",
+)
+
+
+async def _context_job(state: SupplyChainState) -> SupplyChainState:
+    result = state["job"]()
+    if inspect.isawaitable(result):
+        result = await result
+    return {"job_result": result, "job_done": True}
+
 
 builder = StateGraph(SupplyChainState)
 builder.add_node("prepare_run", initialize_run)
@@ -17,25 +47,39 @@ builder.add_node("orchestrator", orchestrator_node)
 builder.add_node("demand_inventory", wrap_downstream("demand_inventory", assess_inventory))
 builder.add_node("allocation_sourcing", wrap_downstream("allocation_sourcing", allocate_sourcing))
 builder.add_node("procurement_vendor", wrap_downstream("procurement_vendor", build_proposal))
+# Weather, trends and tracking are collected asynchronously.
+builder.add_node("external_context", RunnableLambda(wrap_downstream("external_context"), afunc=_context_job))
+builder.add_node("data_quality", wrap_downstream("data_quality"))
+builder.add_node("policy_memory", wrap_downstream("policy_memory"))
 builder.add_node("human_approval_hold", human_approval_hold)
 builder.add_edge(START, "prepare_run")
 builder.add_edge("prepare_run", "orchestrator")
 builder.add_conditional_edges(
     "orchestrator",
     lambda state: END if state["next_node"] == "end" else state["next_node"],
-    {
-        "demand_inventory": "demand_inventory",
-        "allocation_sourcing": "allocation_sourcing",
-        "procurement_vendor": "procurement_vendor",
-        "human_approval_hold": "human_approval_hold",
-        END: END,
-    },
+    {**{node: node for node in AGENT_NODES}, "human_approval_hold": "human_approval_hold", END: END},
 )
-builder.add_edge("demand_inventory", "orchestrator")
-builder.add_edge("allocation_sourcing", "orchestrator")
-builder.add_edge("procurement_vendor", "orchestrator")
+for node in AGENT_NODES:
+    builder.add_edge(node, "orchestrator")
 builder.add_edge("human_approval_hold", END)
 supply_chain_graph = builder.compile()
+
+
+def _job_state(agent: str, job: Callable[[], Any]) -> SupplyChainState:
+    if agent != "orchestrator" and agent not in AGENT_NODES:
+        raise ValueError(f"Unknown agent: {agent}")
+    return {"agent": agent, "job": job}
+
+
+def run_agent_job(agent: str, job: Callable[[], T]) -> T:
+    """Run a job through the graph in the agent's node; what it raises reaches the caller unchanged."""
+    return supply_chain_graph.invoke(_job_state(agent, job)).get("job_result")
+
+
+async def arun_agent_job(agent: str, job: Callable[[], Awaitable[T]]) -> T:
+    """run_agent_job for the asynchronous External Context jobs."""
+    state = await supply_chain_graph.ainvoke(_job_state(agent, job))
+    return state.get("job_result")
 
 DEMO_INPUTS: SupplyChainState = {
     "sku": "DEMO-COFFEE-001",

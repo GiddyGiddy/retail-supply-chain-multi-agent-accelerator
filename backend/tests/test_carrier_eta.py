@@ -3,11 +3,11 @@ from datetime import timedelta
 
 import httpx
 
-import src.carrier_eta as carrier_eta
+import src.external_context.carrier_eta as carrier_eta
 import test_allocation_validation as allocation_tests
 from agents.tools.business_central import BusinessCentralConfig
-from src.external_context import get_latest
-from src.manifests import manifest_scope_from_env
+from src.external_context.collection import get_latest
+from src.data_quality.manifests import manifest_scope_from_env
 from test_delay_impact import _bc, _day, _prepare, _track
 
 api = allocation_tests.api

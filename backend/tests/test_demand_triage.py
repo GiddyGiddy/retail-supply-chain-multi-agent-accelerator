@@ -5,7 +5,7 @@ import pytest
 
 import src.app as api_app
 import test_replenishment as replenishment_tests
-from agents import demand_triage as triage_agent
+from agents.demand_inventory import demand_triage as triage_agent
 from src.integrations.business_central_reader import BusinessCentralReadClient, BusinessCentralReadError
 from src.models import PurchaseOrderDispatch
 from test_allocation_validation import _store_snapshot
@@ -42,7 +42,7 @@ def _model(monkeypatch, categories):
             for candidate in facts["candidates"]
         }
 
-    monkeypatch.setattr("src.demand_triage.classify", classify)
+    monkeypatch.setattr("src.demand_inventory.demand_triage.classify", classify)
     return asked
 
 

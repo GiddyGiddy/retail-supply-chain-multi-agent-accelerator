@@ -5,11 +5,11 @@ import httpx
 import pytest
 from sqlalchemy import select
 
-import agents.policy_critic as critic
-import src.policy_memory as policy_memory
+import agents.policy_memory.policy_critic as critic
+import src.policy_memory.lessons as policy_memory
 import test_allocation_validation as allocation_tests
 import test_replenishment as replenishment_tests
-from agents.graph.nodes.allocation_sourcing import allocate_sourcing
+from agents.allocation_sourcing.node import allocate_sourcing
 from src.integrations.business_central_reader import (
     BusinessCentralOrderNotFound, BusinessCentralReadClient, BusinessCentralReadConfig, PurchaseOrderDetail,
 )

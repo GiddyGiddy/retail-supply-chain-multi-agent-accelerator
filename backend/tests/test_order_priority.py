@@ -3,8 +3,8 @@ from datetime import date
 from decimal import Decimal
 
 import test_exception_strategy as strategy_tests
-from agents import order_priority as priority_agent
-from src.exception_strategy import analyze_queued
+from agents.demand_inventory import order_priority as priority_agent
+from src.orchestrator.exception_strategy import analyze_queued
 from src.netting import Demand, allocate
 from test_delay_impact import _bc, _day, _prepare, _sale, _track
 
@@ -35,7 +35,7 @@ def test_a_delay_backorders_the_order_that_can_wait_instead_of_the_latest_due(ap
         asked.append(facts)
         return {"SO-KEY": ("protect", "Product launch."), "SO-INT": ("can_wait", "Internal stock transfer.")}
 
-    monkeypatch.setattr("src.order_priority.rank_orders", rank)
+    monkeypatch.setattr("src.demand_inventory.order_priority.rank_orders", rank)
     sales = [_sale("SO-INT", "SKU-4401", 200, 11), _sale("SO-KEY", "SKU-4401", 100, 12)]
     client, sessions = _prepare(api, _bc(sales))
     _track(sessions, ocean=20)
