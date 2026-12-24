@@ -27,11 +27,11 @@ PURCHASE_LINE_FIELDS = (
 )
 SALES_LINE_FIELDS = (
     "documentId,sequence,lineType,lineObjectNumber,itemVariantId,locationId,"
-    "unitOfMeasureCode,quantity,shippedQuantity,shipmentDate"
+    "unitOfMeasureCode,quantity,shippedQuantity,shipmentDate,unitPrice"
 )
 # Customer numbers only: names, addresses and contact details are deliberately not read.
 SALES_ORDER_FIELDS = (
-    "id,number,customerNumber,orderDate,requestedDeliveryDate,externalDocumentNumber,partialShipping"
+    "id,number,customerNumber,orderDate,requestedDeliveryDate,externalDocumentNumber,partialShipping,currencyCode"
 )
 
 
@@ -185,6 +185,7 @@ class _SalesOrder(BaseModel):
     requested_delivery_date: date | None = Field(default=None, alias="requestedDeliveryDate")
     external_document_number: str | None = Field(default=None, alias="externalDocumentNumber")
     partial_shipping: bool | None = Field(default=None, alias="partialShipping")
+    currency_code: str | None = Field(default=None, alias="currencyCode")
 
 
 class _SalesLine(BaseModel):
@@ -198,6 +199,7 @@ class _SalesLine(BaseModel):
     quantity: Decimal
     shipped_quantity: Decimal = Field(alias="shippedQuantity")
     shipment_date: date | None = Field(default=None, alias="shipmentDate")
+    unit_price: Decimal | None = Field(default=None, alias="unitPrice")
 
 
 class ItemStockView(BaseModel):
@@ -224,6 +226,9 @@ class SalesLineView(BaseModel):
     requested_delivery_date: date | None = None
     external_document_number: str | None = None
     partial_shipping: bool | None = None
+    # The order's price per unit in its own currency; "" is the company's.
+    unit_price: Decimal | None = None
+    currency_code: str | None = None
 
 
 class PlanningRowView(BaseModel):

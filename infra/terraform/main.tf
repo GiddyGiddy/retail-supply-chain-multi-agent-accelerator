@@ -578,6 +578,18 @@ resource "azurerm_container_app" "api" {
         value = tostring(var.demand_scenarios_enabled)
       }
       env {
+        name  = "SUPPLIER_RISK_ENABLED"
+        value = tostring(var.supplier_risk_enabled)
+      }
+      env {
+        name  = "SUPPLY_ADVICE_ENABLED"
+        value = tostring(var.supply_advice_enabled)
+      }
+      env {
+        name  = "EXTERNAL_CONTEXT_LLM_ENABLED"
+        value = tostring(var.external_context_llm_enabled)
+      }
+      env {
         name  = "HYGIENE_ENABLED"
         value = tostring(var.hygiene_enabled)
       }

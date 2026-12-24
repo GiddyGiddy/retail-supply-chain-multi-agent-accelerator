@@ -8,6 +8,7 @@ import { DelayImpacts } from "../components/DelayImpacts";
 import { ExceptionStrategies } from "../components/ExceptionStrategies";
 import { PolicyMemory } from "../components/PolicyMemory";
 import { Replenishment } from "../components/Replenishment";
+import { ReportUpload } from "../components/ReportUpload";
 import { SandboxPurchaseOrders } from "../components/SandboxPurchaseOrders";
 import { useApprovals } from "../hooks/useApprovals";
 
@@ -30,7 +31,10 @@ interface ExternalContext {
       delay_hours?: number | null; delay_status?: string; partial?: boolean;
     }[];
   }[];
-  reports?: { id: string; source: string; status: string; summary: string; candidates: { fact: string; evidence_quote: string }[] }[];
+  reports?: {
+    id: string; source: string; status: string; summary: string; vendor_numbers?: string[];
+    candidates: { fact: string; evidence_quote: string }[];
+  }[];
 }
 
 export function Dashboard({ account }: DashboardProps) {
@@ -41,6 +45,7 @@ export function Dashboard({ account }: DashboardProps) {
   const [sandboxBusy, setSandboxBusy] = useState(false);
   const [context, setContext] = useState<ExternalContext | null>(null);
   const [contextError, setContextError] = useState("");
+  const [reportsAdded, setReportsAdded] = useState(0);
   const [command, setCommand] = useState(
     "Prioritize replenishment for the demo inventory before winter disruptions.",
   );
@@ -53,7 +58,7 @@ export function Dashboard({ account }: DashboardProps) {
         if (active) setContextError(reason instanceof Error ? reason.message : "Could not load external context.");
       });
     return () => { active = false; };
-  }, [account]);
+  }, [account, reportsAdded]);
 
   useEffect(() => {
     void fetch(`${import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000"}/api/health`)
@@ -151,6 +156,7 @@ export function Dashboard({ account }: DashboardProps) {
             {context.reports?.map((report) => (
               <article key={report.id}>
                 <strong>{report.source} · {report.status}</strong>
+                {report.vendor_numbers?.length ? <span className="muted"> · vendors {report.vendor_numbers.join(", ")}</span> : null}
                 <p>{report.summary}</p>
                 <ul>{report.candidates.map((candidate, index) => (
                   <li key={index}>{candidate.fact} (unverified; evidence: “{candidate.evidence_quote}”)</li>
@@ -159,6 +165,7 @@ export function Dashboard({ account }: DashboardProps) {
             ))}
           </>
         )}
+        <ReportUpload account={account} onSaved={() => setReportsAdded((count) => count + 1)} />
       </section>
       <section className="card command-card">
         <label htmlFor="agent-command">

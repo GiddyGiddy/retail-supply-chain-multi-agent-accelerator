@@ -52,6 +52,8 @@ export interface DemandCheck {
 
 export type QuantityChoice = "standard" | "adjusted";
 
+export type SupplyChoice = "proposed" | "on_time" | "split";
+
 export interface ForecastScenario {
   adjustments: {
     level: "low" | "medium" | "high"; percent: number; from: string; to: string;

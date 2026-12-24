@@ -246,6 +246,24 @@ variable "demand_scenarios_enabled" {
   default     = false
 }
 
+variable "supplier_risk_enabled" {
+  description = "The model reads approved, vendor-tagged reports and adds delivery risk buffers. Report quotes are sent to the model service."
+  type        = bool
+  default     = true
+}
+
+variable "supply_advice_enabled" {
+  description = "The model recommends between costed supply choices. Order numbers, quantities and values are sent to the model service."
+  type        = bool
+  default     = true
+}
+
+variable "external_context_llm_enabled" {
+  description = "Accept approved, sanitized reports and summarize them with the model service."
+  type        = bool
+  default     = true
+}
+
 variable "hygiene_enabled" {
   description = "Check daily for stale draft orders, failed manifest lines and stuck operations. Findings are sent to the model service when one is set."
   type        = bool

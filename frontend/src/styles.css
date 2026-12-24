@@ -47,6 +47,11 @@ h2 { font-size: 19px; margin: 0; letter-spacing: -.3px; }
 .order-check p { margin: 4px 0 0; }
 .order-check fieldset { border: 1px solid #e3ebe8; border-radius: 8px; margin: 6px 0 0; padding: 6px 10px; }
 .order-check label { display: flex; gap: 6px; align-items: center; padding: 2px 0; }
+.report-form { display: grid; gap: 8px; margin-top: 8px; font-size: 13px; }
+.report-form label { display: grid; gap: 3px; }
+.report-form label:has(input[type="checkbox"]) { display: flex; gap: 6px; align-items: center; }
+.report-form input, .report-form textarea { font: inherit; padding: 6px 8px; border: 1px solid #dce6e1; border-radius: 8px; }
+.report-form button { justify-self: start; }
 .agent-list { list-style: none; margin: 16px 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 20px; }
 .agent-row { padding-top: 12px; border-top: 1px solid #e3ebe8; }
 .agent-row p { margin: 2px 0 0; font-size: 13px; }

@@ -19,7 +19,7 @@ from src.demand_inventory.delay_impact import ItemImpact
 from src.integrations.business_central_reader import OpenPurchaseOrders, PurchaseOrderLineView, SalesLineView
 from src.netting import ZERO, Demand, allocate, dated, shortfalls
 from src.planning import PlanningItem
-from src.allocation_sourcing.transfer_advice import LocalShortage, advise
+from src.allocation_sourcing.transfer_advice import PRIORITY_RANK, LocalShortage, advise
 
 MAX_LINES = 40
 PRICE_TOLERANCE = Decimal("0.005")
@@ -103,7 +103,7 @@ def _late_rows(
 
 def _rank(priority: dict[str, str], order_number: str) -> int:
     """Lower is served first; with no priority, every order ranks the same."""
-    return {"protect": 0, "can_wait": 2}.get(priority.get(order_number), 1)
+    return PRIORITY_RANK.get(priority.get(order_number), 1)
 
 
 def _prioritised_rows(
@@ -554,6 +554,14 @@ def build(
     shortages = list(impact.local_shortages) if delay else _local_shortages(
         item, kind, trigger, position, snapshot, today,
     )
+    if delay and priority and snapshot.demand.locations is not None:
+        # The delay report shares spare stock by date; with priorities, protected orders get it first.
+        shortages, _ = advise(
+            item, snapshot.demand.locations, position.receipts,
+            {(line.po_number, line.po_line_no) for line in impact.late_lines}, position.sales,
+            lambda pairs: _delayed(pairs, impact, today), safety_default=position.safety, today=today,
+            priority=priority,
+        )
     company_wide = bool(rows) or not shortages
     first_short = rows[0].due if rows else None
     covered = None

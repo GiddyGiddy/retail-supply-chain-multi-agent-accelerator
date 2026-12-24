@@ -248,8 +248,16 @@ def build_proposal(
     quantity = state.get("reorder_quantity", 0)
     via = f" via {state['sourcing_strategy']} from {source}" if source else ""
     summary = f"{state.get('summary', '')} Recommend ordering {quantity} units{via} for human review."
-    if mode := ((state.get("sourcing_analysis") or {}).get("selected") or {}).get("shipping_mode"):
+    analysis = state.get("sourcing_analysis") or {}
+    if mode := (analysis.get("selected") or {}).get("shipping_mode"):
         summary += f" Ship by {mode}: tell the vendor, the order does not carry it."
+    if risk := (analysis.get("selected") or {}).get("risk"):
+        summary += f" Expect {risk['days']} more day(s) than quoted: \"{risk['quote']}\"."
+    if guard := analysis.get("cost_guard"):
+        summary += (
+            f" {guard['on_time']['source_id']} would arrive in time but costs more than {guard['limit']} times "
+            "as much: choose which to approve."
+        )
     base: SupplyChainState = {
         "title": f"Replenishment proposal: {state['sku']}",
         "summary": summary,

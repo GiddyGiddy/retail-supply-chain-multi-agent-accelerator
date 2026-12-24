@@ -102,7 +102,7 @@
 <text x="128" y="290" class="t">React dashboard</text>
 <text x="128" y="310" class="s">inventarmind-web - external, port 80</text>
 <text x="128" y="326" class="s">inventarmind.giddyitsolutions.com</text>
-<text x="128" y="342" class="s">HITL approval queue, agent roster</text>
+<text x="128" y="342" class="s">approval queue, report upload, agent roster</text>
 <text x="390" y="354" class="tag" text-anchor="end" fill="#0f766e">container</text>
 <rect x="70" y="420" width="330" height="120" rx="10" fill="#ecfdf5" stroke="#0f766e" stroke-width="2"/>
 <use href="#ic-aca" x="82" y="432" width="36" height="36"/>
@@ -130,12 +130,12 @@
 <text x="558" y="424" class="s">order triage and priority, forecast and</text>
 <text x="558" y="440" class="s">scenarios, delay impact, stockout briefs</text>
 <text x="825" y="462" class="tag" text-anchor="end" fill="#7c3aed">agent - LLM</text>
-<rect x="845" y="378" width="335" height="92" rx="10" fill="#fff7ed" stroke="#c2410c" stroke-width="2"/>
+<rect x="845" y="378" width="335" height="92" rx="10" fill="#f5f0ff" stroke="#7c3aed" stroke-width="2" stroke-dasharray="6 4"/>
 <use href="#ic-agent" x="857" y="390" width="36" height="36"/>
 <text x="903" y="404" class="t">Allocation &amp; Sourcing</text>
-<text x="903" y="424" class="s">vendor ranking, transfer advice;</text>
-<text x="903" y="440" class="s">model can only lower reliability</text>
-<text x="1170" y="462" class="tag" text-anchor="end" fill="#c2410c">deterministic + optional LLM</text>
+<text x="903" y="424" class="s">vendor ranking, split orders, transfers;</text>
+<text x="903" y="440" class="s">delivery risk and advice on choices</text>
+<text x="1170" y="462" class="tag" text-anchor="end" fill="#7c3aed">agent - LLM</text>
 <rect x="500" y="480" width="335" height="92" rx="10" fill="#f5f0ff" stroke="#7c3aed" stroke-width="2" stroke-dasharray="6 4"/>
 <use href="#ic-agent" x="512" y="492" width="36" height="36"/>
 <text x="558" y="506" class="t">Procurement &amp; Vendor</text>
@@ -146,7 +146,7 @@
 <use href="#ic-agent" x="857" y="492" width="36" height="36"/>
 <text x="903" y="506" class="t">External Context &amp; Risk</text>
 <text x="903" y="526" class="s">weather, trends, shipment tracking,</text>
-<text x="903" y="542" class="s">report summaries; advisory only</text>
+<text x="903" y="542" class="s">summaries of approved, tagged reports</text>
 <text x="1170" y="564" class="tag" text-anchor="end" fill="#7c3aed">agent - LLM</text>
 <rect x="500" y="582" width="335" height="92" rx="10" fill="#f5f0ff" stroke="#7c3aed" stroke-width="2" stroke-dasharray="6 4"/>
 <use href="#ic-agent" x="512" y="594" width="36" height="36"/>
@@ -162,7 +162,7 @@
 <text x="1170" y="666" class="tag" text-anchor="end" fill="#7c3aed">agent - LLM</text>
 <rect x="500" y="684" width="680" height="58" rx="10" fill="#fff7ed" stroke="#c2410c" stroke-width="2"/>
 <text x="520" y="708" class="t">Human approval (HITL gate)</text>
-<text x="520" y="730" class="s">proposals wait in the queue; draft orders and supplier emails need a person</text>
+<text x="520" y="730" class="s">proposals wait in the queue, where you pick quantity and supply choices; draft orders and emails need a person</text>
 <text x="1170" y="736" class="tag" text-anchor="end" fill="#c2410c">gate</text>
 <path d="M400,470 L480,470" fill="none" stroke="#374151" stroke-width="1.8" marker-end="url(#ah)"/>
 <text x="440" y="462" class="l" text-anchor="middle">run</text>
@@ -176,7 +176,7 @@
 <rect x="1270" y="350" width="420" height="80" rx="10" fill="#f3f4f6" stroke="#6b7280" stroke-width="2"/>
 <use href="#ic-bc" x="1282" y="362" width="36" height="36"/>
 <text x="1328" y="380" class="t">Dynamics 365 Business Central</text>
-<text x="1328" y="400" class="s">live sandbox reads (API v2.0)</text>
+<text x="1328" y="400" class="s">sandbox reads: stock, orders, vendor prices</text>
 <text x="1328" y="416" class="s">draft purchase orders only after approval</text>
 <rect x="1270" y="450" width="420" height="80" rx="10" fill="#f3f4f6" stroke="#6b7280" stroke-width="2"/>
 <circle cx="1300" cy="480" r="18" fill="#6b7280"/>
@@ -242,7 +242,7 @@
 <rect x="500" y="970" width="26" height="18" rx="4" fill="#f5f0ff" stroke="#7c3aed" stroke-width="2" stroke-dasharray="6 4"/>
 <text x="534" y="984" class="s">Agent that can use the model</text>
 <rect x="760" y="970" width="26" height="18" rx="4" fill="#fff7ed" stroke="#c2410c" stroke-width="2"/>
-<text x="794" y="984" class="s">Mostly code</text>
+<text x="794" y="984" class="s">Human approval gate</text>
 <rect x="960" y="970" width="26" height="18" rx="4" fill="#f3f4f6" stroke="#6b7280" stroke-width="2"/>
 <text x="994" y="984" class="s">External service</text>
 <text x="40" y="1014" class="s">Azure icons: Microsoft Azure Architecture Icons. Business Central: Microsoft Dynamics 365 icons. Container Apps use the Container Apps Environments icon; agent nodes use the Bot Services icon.</text>

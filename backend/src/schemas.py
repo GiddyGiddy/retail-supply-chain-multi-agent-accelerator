@@ -18,6 +18,9 @@ class ApprovedExternalReport(BaseModel):
     # Items (and optionally a location) the report concerns; only tagged reports can raise a forecast.
     item_numbers: list[str] = Field(default_factory=list, max_length=50)
     location_code: str | None = Field(default=None, max_length=20)
+    # Vendors whose deliveries the report concerns, and the way of shipping if only one is affected.
+    vendor_numbers: list[str] = Field(default_factory=list, max_length=50)
+    shipping_mode: str | None = Field(default=None, pattern=r"^[A-Za-z ]{1,20}$")
 
 
 class ApprovalDecision(BaseModel):
@@ -28,6 +31,8 @@ class ApprovalDecision(BaseModel):
     quantity_choice: Literal["standard", "adjusted"] | None = None
     # Add the evidence-backed forecast increase to the approved quantity.
     include_forecast_increase: bool = False
+    # Required when arriving in time costs far more than a cheaper late order.
+    supply_choice: Literal["proposed", "on_time", "split"] | None = None
 
 
 class PolicyLessonStatus(BaseModel):

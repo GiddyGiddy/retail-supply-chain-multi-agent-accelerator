@@ -2,18 +2,23 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
 import pytest
+from sqlalchemy import select
 
 import src.app as api_app
 import test_replenishment as replenishment_tests
+from agents.allocation_sourcing.advice import Advice
+from agents.allocation_sourcing.risk import Finding
 from src.demand_inventory.forecast import baseline_forecast, item_forecast, smooth
 from src.integrations.business_central_reader import (
     BusinessCentralReadClient, BusinessCentralReadError, DemandSnapshot,
 )
 from src.demand_inventory.projection import project
+from src.models import Approval, ExternalContextReport, PurchaseOrderDispatch
+from src.procurement_vendor.purchase_order_dispatch import _validated_draft
 from test_allocation_validation import _store_snapshot
 from test_business_central_reader import CLIENT, COMPANY, TENANT
 from test_delay_impact import _bc as delayed_bc, _day, _prepare, _sale, _track
-from test_replenishment import _approvals, _bc, _evaluate, _item
+from test_replenishment import _approvals, _bc, _evaluate, _item, _sale as _sales_line
 
 api = replenishment_tests.api
 planning = replenishment_tests.planning
@@ -134,6 +139,114 @@ def test_a_vendor_that_arrives_before_stock_runs_out_beats_a_cheaper_late_one(ap
     assert payload["sourcing_analysis"]["needed_by"] == payload["projection"]["stockout_from"]
     fast, cheap = payload["sourcing_analysis"]["ranking"]
     assert fast["days_late"] == 0 and cheap["source_id"] == "CHEAP" and cheap["days_late"] > 0
+
+
+def test_a_far_costlier_on_time_order_is_left_for_the_approver_to_choose(api, planning):
+    client, sessions = api
+    planning(_item("SKU-1", safety_stock=0, weekly_demand=7, vendors=[
+        {"vendor_id": "SEA", "unit_cost": 10.0, "lead_time_days": 40},
+        {"vendor_id": "AIR", "unit_cost": 18.0, "lead_time_days": 1, "min_order_quantity": 500},
+    ]))
+    _store_snapshot(sessions, _bc(stock="10"))
+    _evaluate(client)
+
+    [approval] = _approvals(sessions)
+    payload = approval.payload
+    assert payload["selected_vendor_id"] == "SEA" and payload["supply_alternative"]["selected_vendor_id"] == "AIR"
+    assert payload["sourcing_analysis"]["cost_guard"]["on_time"]["surplus_units"] > 400
+    url = f"/api/approvals/{approval.id}/decision"
+    assert client.post(url, json={"decision": "approved"}).status_code == 422
+    decided = client.post(url, json={"decision": "approved", "supply_choice": "on_time"})
+
+    assert decided.status_code == 200, decided.text
+    approved = decided.json()["payload"]
+    assert (approved["selected_vendor_id"], approved["reorder_quantity"]) == ("AIR", 500)
+    assert "supply_alternative" not in approved and approved["sourcing_analysis"]["cost_guard"]["chosen"] == "on_time"
+    with sessions() as db:
+        assert _validated_draft(db.scalar(select(PurchaseOrderDispatch)))["lines"][0]["quantity"] == 500
+
+
+def test_a_quoted_report_adds_days_only_to_the_vendor_it_names(api, planning, monkeypatch):
+    client, sessions = api
+    monkeypatch.setenv("SUPPLIER_RISK_ENABLED", "true")
+    planning(_item("SKU-1", safety_stock=50, weekly_demand=70, vendors=[
+        {"vendor_id": "FAST", "unit_cost": 2.0, "lead_time_days": 3},
+        {"vendor_id": "STEADY", "unit_cost": 2.0, "lead_time_days": 8},
+    ]))
+    # 10 a day, so stock runs out on day 8.
+    _store_snapshot(sessions, _bc(stock="85"))
+    with sessions() as db:
+        db.add(ExternalContextReport(
+            id="r1", source="Vendor mail", observed_at=datetime.now(timezone.utc),
+            expires_at=datetime.now(timezone.utc) + timedelta(days=30), approved_by="planner",
+            result={"summary": "s", "vendor_numbers": ["FAST"], "candidates": [
+                {"fact": "f", "evidence_quote": "The plant closes for maintenance next week."},
+            ]},
+        ))
+        db.commit()
+
+    def assess(facts):
+        quote = "closes for maintenance"
+        return [
+            Finding(vendor_id="FAST", evidence_id="report:r1", level="high", quote=quote),
+            Finding(vendor_id="STEADY", evidence_id="report:r1", level="high", quote=quote),
+            Finding(vendor_id="FAST", evidence_id="report:r1", level="high", quote="on strike"),
+        ]
+
+    monkeypatch.setattr("src.allocation_sourcing.supplier_risk.assess", assess)
+    _evaluate(client)
+
+    payload = _approvals(sessions)[0].payload
+    assert payload["selected_vendor_id"] == "STEADY"
+    steady, fast = payload["sourcing_analysis"]["ranking"]
+    assert (steady["risk_days"], fast["risk_days"], fast["risk"]["quote"]) == (0, 10, "closes for maintenance")
+    assert fast["days_late"] > 0 and len(payload["supplier_risk"]) == 1
+
+
+def test_a_split_order_buys_only_the_late_units_fast_and_leaves_the_rest_to_approve(api, planning, monkeypatch):
+    client, sessions = api
+    monkeypatch.setenv("SUPPLY_ADVICE_ENABLED", "true")
+    asked = []
+
+    def advise(facts):
+        asked.extend(choice["key"] for choice in facts["choices"])
+        return Advice(recommended="split", reason="Keeps SO-1 on time for less.")
+
+    monkeypatch.setattr("src.allocation_sourcing.supply_options.advise_choice", advise)
+    planning(_item("SKU-1", safety_stock=0, vendors=[
+        {"vendor_id": "SEA", "unit_cost": 10.0, "lead_time_days": 10},
+        {"vendor_id": "AIR", "unit_cost": 25.0, "lead_time_days": 1},
+    ]))
+    # 30 are due in 3 days and 40 when the sea order arrives; 10 are in stock.
+    sales = [
+        {**_sales_line(quantity=quantity, due=due), "order_number": number, "unit_price": "50"}
+        for number, quantity, due in (("SO-1", 30, 3), ("SO-2", 40, 10))
+    ]
+    _store_snapshot(sessions, _bc(stock="10", sales=sales))
+    _evaluate(client)
+
+    [approval] = _approvals(sessions)
+    guard = approval.payload["sourcing_analysis"]["cost_guard"]
+    cheap = approval.payload["sourcing_analysis"]["ranking"][0]
+    assert (cheap["source_id"], cheap["late_units"], cheap["late_value"]) == ("SEA", 20, 1000.0)
+    split = guard["split"]
+    assert (split["first"]["source_id"], split["first"]["quantity"], split["rest"]["quantity"]) == ("AIR", 20, 40)
+    assert (split["total_cost"], split["late_units"], guard["advice"]["recommended"]) == (900.0, 0, "split")
+    # Ordering everything fast costs more than the split and keeps no more on time, so it is not advised.
+    assert asked == ["proposed", "split"]
+
+    decided = client.post(
+        f"/api/approvals/{approval.id}/decision", json={"decision": "approved", "supply_choice": "split"},
+    )
+
+    assert decided.status_code == 200, decided.text
+    with sessions() as db:
+        rest = db.scalar(select(Approval).where(Approval.status == "pending"))
+        assert (rest.payload["selected_vendor_id"], rest.payload["reorder_quantity"]) == ("SEA", 40)
+        assert _validated_draft(db.scalar(select(PurchaseOrderDispatch)))["lines"][0]["quantity"] == 20
+    # The rest is not replaced by the whole shortage, which would order the first part again.
+    assert _evaluate(client)["results"][0]["outcome"] == "already_open"
+    assert len(_approvals(sessions)) == 2
 
 
 def test_delay_impact_projects_stock_with_the_late_dates(api):

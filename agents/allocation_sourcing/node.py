@@ -20,6 +20,8 @@ OptionsLookup = Callable[[str, str], list[dict[str, Any]] | None]
 RiskInterpreter = Callable[[dict[str, str]], dict[str, float]]
 
 MAX_RISK_PENALTY = 0.3
+# Arriving in time is preferred only while it costs at most this many times a cheaper late option.
+ON_TIME_PREMIUM_LIMIT = 2
 RISK_MODEL = os.getenv("SOURCING_RISK_MODEL", DEFAULT_MODEL)
 # Lessons about how a vendor behaved or was treated; quantity and price lessons say nothing about risk.
 VENDOR_RISK_LESSONS = {"delivery_delay", "vendor_short_supply", "vendor_change", "rejection"}
@@ -109,6 +111,8 @@ class VendorOption(BaseModel):
     max_order_quantity: int | None = Field(default=None, ge=1)
     shipping_mode: str | None = None
     on_time_rate: float = Field(default=0.9, ge=0, le=1)
+    # An evidence-backed delivery risk found for this vendor and way of shipping.
+    risk: dict[str, Any] | None = None
 
 
 class Candidate(BaseModel):
@@ -120,10 +124,25 @@ class Candidate(BaseModel):
     lead_time_days: float
     reliability: float
     shipping_mode: str | None = None
+    # Extra days expected on top of the lead time, and the evidence for them.
+    risk_days: int = 0
+    risk: dict[str, Any] | None = None
+    # Units bought beyond the deficit, forced by a minimum or multiple.
+    surplus_units: int = 0
     # Set when the date stock runs out is known.
     arrives: str | None = None
     days_late: int | None = None
     score: float = 0.0
+
+
+def _risk_of(findings: list[dict[str, Any]] | None, vendor: VendorOption) -> dict[str, Any] | None:
+    """The strongest finding for this vendor; one about another way of shipping does not apply."""
+    mode = (vendor.shipping_mode or "").casefold()
+    return next((
+        finding for finding in findings or []
+        if finding["vendor_id"] == vendor.vendor_id
+        and (not mode or (finding.get("shipping_mode") or "").casefold() in ("", mode))
+    ), None)
 
 
 def _valid(model: type[BaseModel], rows: list[dict[str, Any]] | None) -> list[Any]:
@@ -181,19 +200,36 @@ def _vendor_candidates(options: list[VendorOption], sku: str, deficit: int) -> l
                 lead_time_days=o.lead_time_days,
                 reliability=o.on_time_rate,
                 shipping_mode=o.shipping_mode,
+                surplus_units=quantity - deficit,
+                risk_days=o.risk["days"] if o.risk else 0,
+                risk=o.risk,
             )
         )
     return candidates
+
+
+def _cheaper_late(ranked: list[Candidate]) -> tuple[Candidate, Candidate] | None:
+    """(cheaper late choice, on-time choice) when arriving in time costs disproportionately more."""
+    on_time = [c for c in ranked if c.days_late == 0]
+    if not on_time:
+        return None
+    cheapest = min(c.total_cost for c in on_time)
+    late = next((c for c in ranked if c.days_late and c.total_cost * ON_TIME_PREMIUM_LIMIT < cheapest), None)
+    return (late, on_time[0]) if late else None
 
 
 def _normalize(value: float, low: float, high: float) -> float:
     return 0.0 if high == low else (value - low) / (high - low)
 
 
+def _expected_days(candidate: Candidate) -> float:
+    return candidate.lead_time_days + candidate.risk_days
+
+
 def _date_candidates(candidates: list[Candidate], needed_by: str, as_of: str) -> None:
     """When each option would arrive if ordered on as_of, and how long after stock runs out that is."""
     for c in candidates:
-        arrives = date.fromisoformat(as_of) + timedelta(days=math.ceil(c.lead_time_days))
+        arrives = date.fromisoformat(as_of) + timedelta(days=math.ceil(_expected_days(c)))
         c.arrives = arrives.isoformat()
         c.days_late = max((arrives - date.fromisoformat(needed_by)).days, 0)
 
@@ -211,18 +247,18 @@ def rank_candidates(
     if not candidates:
         return []
     costs = [c.total_cost for c in candidates]
-    leads = [c.lead_time_days for c in candidates]
+    leads = [_expected_days(c) for c in candidates]
     rels = [c.reliability for c in candidates]
     for c in candidates:
         c.score = round(
             w["cost"] * _normalize(c.total_cost, min(costs), max(costs))
-            + w["lead_time"] * _normalize(c.lead_time_days, min(leads), max(leads))
+            + w["lead_time"] * _normalize(_expected_days(c), min(leads), max(leads))
             + w["reliability"] * (1 - _normalize(c.reliability, min(rels), max(rels))),
             4,
         )
     # Ties resolve to the cheaper option, then the faster one, then a stable id order.
     return sorted(
-        candidates, key=lambda c: (c.days_late or 0, c.score, c.total_cost, c.lead_time_days, c.source_id),
+        candidates, key=lambda c: (c.days_late or 0, c.score, c.total_cost, _expected_days(c), c.source_id),
     )
 
 
@@ -260,7 +296,10 @@ def allocate_sourcing(
     notes = _vendor_notes(state)
     adjustments, risk_warning = _risk_adjustments(notes, risk_interpreter)
     for vendor in vendors:
-        vendor.on_time_rate = max(0.0, vendor.on_time_rate - adjustments.get(vendor.vendor_id, 0.0))
+        vendor.risk = _risk_of(state.get("supplier_risk"), vendor)
+        # Lessons and evidence together never lower reliability by more than the cap.
+        penalty = adjustments.get(vendor.vendor_id, 0.0) + (vendor.risk["penalty"] if vendor.risk else 0.0)
+        vendor.on_time_rate = max(0.0, vendor.on_time_rate - min(penalty, MAX_RISK_PENALTY))
 
     candidates = _transfer_candidates(_valid(TransferOption, transfer_rows), deficit)
     candidates += _vendor_candidates(vendors, sku, deficit)
@@ -277,6 +316,12 @@ def allocate_sourcing(
         _date_candidates(candidates, needed_by, as_of)
 
     ranked = rank_candidates(candidates, state.get("sourcing_weights"))
+    # accept_premium builds the on-time alternative an approver can pick instead.
+    guard = None if state.get("accept_premium") else _cheaper_late(ranked)
+    if guard:
+        ranked.remove(guard[0])
+        ranked.insert(0, guard[0])
+        dated["cost_guard"] = {"on_time": guard[1].model_dump(), "limit": ON_TIME_PREMIUM_LIMIT}
     best = ranked[0]
     updates: SupplyChainState = {
         "reorder_quantity": best.quantity,
