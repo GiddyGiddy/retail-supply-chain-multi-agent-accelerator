@@ -10,6 +10,7 @@ import { PolicyMemory } from "../components/PolicyMemory";
 import { Replenishment } from "../components/Replenishment";
 import { ReportUpload } from "../components/ReportUpload";
 import { SandboxPurchaseOrders } from "../components/SandboxPurchaseOrders";
+import { SupervisorAnswer, useSupervisorQuestion } from "../components/SupervisorAnswer";
 import { useApprovals } from "../hooks/useApprovals";
 
 interface DashboardProps {
@@ -39,6 +40,7 @@ interface ExternalContext {
 
 export function Dashboard({ account }: DashboardProps) {
   const { approvals, error, loading, refresh } = useApprovals(account);
+  const question = useSupervisorQuestion(account);
   const [apiOnline, setApiOnline] = useState<boolean | null>(null);
   const [notice, setNotice] = useState("");
   const [sandboxEnabled, setSandboxEnabled] = useState(false);
@@ -170,7 +172,7 @@ export function Dashboard({ account }: DashboardProps) {
       <section className="card command-card">
         <label htmlFor="agent-command">
           <span className="eyebrow">SUPERVISOR OBJECTIVE</span>
-          <span className="command-label">What should the agents work on?</span>
+          <span className="command-label">What should the agents work on, or what do you want to know?</span>
         </label>
         <textarea
           id="agent-command"
@@ -179,10 +181,20 @@ export function Dashboard({ account }: DashboardProps) {
           onChange={(event) => setCommand(event.target.value)}
           rows={3}
         />
-        <p className="muted">Uses demo inventory data. Connect live inventory sources before operational use.</p>
-        <button className="button" disabled={!command.trim()} onClick={() => void startAgentRun()}>
-          Run supervisor workflow
-        </button>
+        <p className="muted">
+          A question about supply risk is answered from your saved Business Central data, tagged reports and past
+          lessons, and changes nothing. The workflow run uses demo inventory data.
+        </p>
+        <div className="actions">
+          <button className="button" disabled={question.asking || command.trim().length < 3}
+            onClick={() => void question.ask(command.trim().slice(0, 1000))}>
+            {question.asking ? "Looking..." : "Ask a question"}
+          </button>
+          <button className="button button-muted" disabled={!command.trim()} onClick={() => void startAgentRun()}>
+            Run supervisor workflow
+          </button>
+        </div>
+        <SupervisorAnswer answer={question.answer} error={question.error} />
       </section>
       {sandboxEnabled && (
         <section className="card">

@@ -1,6 +1,6 @@
 """The README's agent diagram, built from the graph so the two cannot drift apart.
 
-Print it with: python -m agents.graph.diagram
+Print it from the repository root with: python -m docs.agent_diagram
 """
 
 from agents.graph.registry import agent_catalog

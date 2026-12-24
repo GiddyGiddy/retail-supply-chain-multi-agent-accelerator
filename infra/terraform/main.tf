@@ -586,6 +586,10 @@ resource "azurerm_container_app" "api" {
         value = tostring(var.supply_advice_enabled)
       }
       env {
+        name  = "SUPERVISOR_QUESTIONS_ENABLED"
+        value = tostring(var.supervisor_questions_enabled)
+      }
+      env {
         name  = "EXTERNAL_CONTEXT_LLM_ENABLED"
         value = tostring(var.external_context_llm_enabled)
       }

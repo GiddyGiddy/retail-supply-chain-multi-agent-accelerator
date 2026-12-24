@@ -23,7 +23,10 @@ def llm_configured() -> bool:
 
 
 # Model features that are on unless their variable is set to something other than "true".
-ON_BY_DEFAULT = frozenset({"SUPPLIER_RISK_ENABLED", "SUPPLY_ADVICE_ENABLED", "EXTERNAL_CONTEXT_LLM_ENABLED"})
+ON_BY_DEFAULT = frozenset({
+    "SUPPLIER_RISK_ENABLED", "SUPPLY_ADVICE_ENABLED", "EXTERNAL_CONTEXT_LLM_ENABLED",
+    "SUPERVISOR_QUESTIONS_ENABLED",
+})
 
 
 def feature_on(flag: str) -> bool:

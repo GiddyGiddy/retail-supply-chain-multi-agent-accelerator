@@ -33,6 +33,7 @@ from src.bc_webhooks import (
 from src.external_context.carrier_eta import carrier_eta_loop
 from src.config.settings import settings
 from src.orchestrator.decision_cards import decide, decision_card_loop, list_cards, refresh as refresh_cards
+from src.orchestrator.questions import answer_question
 from src.database import Base, SessionLocal, engine, get_db
 from src.demand_inventory.delay_impact import DelayImpactReport, delay_impacts
 from src.event_bus import event_bus
@@ -89,7 +90,8 @@ from src.schemas import (
     VendorConfirmationRequest, VendorConfirmationResponse, PackingListDraft, PackingListRequest,
     DecisionCardResponse, DecisionRequest, ExceptionCaseResponse, ExceptionDecisionRequest,
     PolicyLessonResponse, PolicyLessonStatus, PolicyMemoryResponse, NegotiationExecuteRequest, NegotiationList,
-    NegotiationResponse, HygieneApplyRequest, HygieneFindingResponse, HygieneOverview,
+    NegotiationResponse, HygieneApplyRequest, HygieneFindingResponse, HygieneOverview, QuestionRequest,
+    QuestionResponse,
 )
 from src.data_quality.packing_list import draft_manifest, pdf_text
 from src.procurement_vendor.vendor_confirmation import compare, material_changes
@@ -1159,6 +1161,22 @@ def create_sandbox_proposal(
     db.commit()
     db.refresh(approval)
     return AgentRunResponse(approval=approval)
+
+
+@app.post("/api/agents/questions", response_model=QuestionResponse)
+def ask_supervisor(
+    request: QuestionRequest,
+    _: Annotated[CurrentUser, Depends(require_approval_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> dict:
+    """Read saved data and answer; nothing is created, changed or ordered."""
+    try:
+        scope = manifest_scope_from_env()
+        return run_agent_job("orchestrator", lambda: answer_question(
+            db, scope, request.question.strip(), latest_external_context(db),
+        ))
+    except ManifestConfigError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
 
 
 @app.post("/api/agents/runs", response_model=AgentRunResponse, status_code=status.HTTP_201_CREATED)

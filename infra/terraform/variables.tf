@@ -258,6 +258,12 @@ variable "supply_advice_enabled" {
   default     = true
 }
 
+variable "supervisor_questions_enabled" {
+  description = "Answer supply risk questions in the Supervisor box. The question and the facts found are sent to the model service."
+  type        = bool
+  default     = true
+}
+
 variable "external_context_llm_enabled" {
   description = "Accept approved, sanitized reports and summarize them with the model service."
   type        = bool

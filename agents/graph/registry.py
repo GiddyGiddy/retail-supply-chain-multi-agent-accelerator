@@ -29,6 +29,7 @@ AGENT_CATALOG: tuple[AgentProfile, ...] = (
         (
             Job("Planning and routing (model on the demo run only)", model=True),
             Job("Exception strategist", model=True, flags=("EXCEPTION_STRATEGY_ENABLED",)),
+            Job("Supply risk questions", model=True, needs_model=True, flags=("SUPERVISOR_QUESTIONS_ENABLED",)),
             Job("Delay decision cards"),
         ),
     ),

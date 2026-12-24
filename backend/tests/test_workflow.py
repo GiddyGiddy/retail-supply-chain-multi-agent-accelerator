@@ -11,7 +11,6 @@ import pytest
 import agents.orchestrator.node as orchestrator
 from agents.allocation_sourcing.node import allocate_sourcing
 from agents.demand_inventory.node import assess_inventory, forecast_daily_demand
-from agents.graph.diagram import mermaid
 from agents.graph.registry import agent_catalog
 from agents.graph.workflow import (
     AGENT_NODES,
@@ -27,6 +26,7 @@ from agents.orchestrator.node import (
     wrap_downstream,
 )
 from agents.procurement_vendor.node import CreateBusinessCentralPOInput, build_proposal
+from docs.agent_diagram import mermaid
 
 
 def test_llm_planner_uses_configured_reasoning_model(monkeypatch) -> None:
@@ -365,7 +365,7 @@ def test_every_catalog_agent_is_a_graph_node() -> None:
 def test_code_layout_and_diagrams_match_the_graph() -> None:
     root = Path(__file__).resolve().parents[2]
     readme = (root / "README.md").read_text(encoding="utf-8")
-    assert f"```mermaid\n{mermaid()}\n```" in readme, "Update README.md from: python -m agents.graph.diagram"
+    assert f"```mermaid\n{mermaid()}\n```" in readme, "Update README.md from: python -m docs.agent_diagram"
 
     svg = (root / "docs" / "solution-architecture.svg").read_text(encoding="utf-8")
     for agent in agent_catalog():
