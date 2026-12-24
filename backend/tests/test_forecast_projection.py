@@ -119,6 +119,23 @@ def test_a_planned_weekly_demand_wins_over_the_history(api, planning):
     assert _evaluate(client)["results"][0]["quantity"] == 14
 
 
+def test_a_vendor_that_arrives_before_stock_runs_out_beats_a_cheaper_late_one(api, planning):
+    client, sessions = api
+    planning(_item("SKU-1", safety_stock=0, weekly_demand=7, vendors=[
+        {"vendor_id": "CHEAP", "unit_cost": 1.0, "lead_time_days": 40},
+        {"vendor_id": "FAST", "unit_cost": 2.0, "lead_time_days": 1},
+    ]))
+    _store_snapshot(sessions, _bc(stock="10"))
+
+    _evaluate(client)
+
+    payload = _approvals(sessions)[0].payload
+    assert payload["selected_vendor_id"] == "FAST"
+    assert payload["sourcing_analysis"]["needed_by"] == payload["projection"]["stockout_from"]
+    fast, cheap = payload["sourcing_analysis"]["ranking"]
+    assert fast["days_late"] == 0 and cheap["source_id"] == "CHEAP" and cheap["days_late"] > 0
+
+
 def test_delay_impact_projects_stock_with_the_late_dates(api):
     client, sessions = _prepare(api, delayed_bc([_sale("SO-HIT", "SKU-4401", 300, 12)]))
     _track(sessions, ocean=20)

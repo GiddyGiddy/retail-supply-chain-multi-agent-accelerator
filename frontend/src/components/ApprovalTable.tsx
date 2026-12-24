@@ -4,6 +4,7 @@ import { Brief } from "./Brief";
 import { ForecastEvidence, scenarioOf } from "./ForecastEvidence";
 import { demandCheckOf, OrderCheck } from "./OrderCheck";
 import { Projection } from "./Projection";
+import { SupplyChoices } from "./SupplyChoices";
 
 interface ApprovalTableProps {
   approvals: Approval[];
@@ -66,6 +67,7 @@ export function ApprovalTable({ approvals, confirmationPanel, onDecision, onDisp
                 )}
                 <Projection projection={approval.payload.projection as StockProjection | undefined}
                   unit={String(approval.payload.unit_of_measure ?? "units")} />
+                <SupplyChoices approval={approval} />
                 {check && (
                   <OrderCheck approval={approval} check={check} choice={choices[approval.id]}
                     onChoose={(choice) => setChoices((current) => ({ ...current, [approval.id]: choice }))} />

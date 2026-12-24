@@ -83,7 +83,7 @@ flowchart TD
 | --- | --- | --- |
 | Supervisor / Orchestrator | Plans and routes the replenishment graph in a fixed order, retries twice then escalates to a person; [exception strategist](#exception--trade-off-strategist); [decision cards](#decision-cards) | Ranks exception options; writes the plan on the demo run only |
 | Demand & Inventory | [Demand order check](#demand-order-check); [sales forecast and stock projection](#sales-forecast-and-stock-projection); [forecast increases from evidence](#forecast-increases-from-evidence); deficit = max(0, reorder point - (on hand + incoming due within lead time)), where the reorder point is the larger of the item's own, or safety stock + max(forecast lead-time demand, open orders); [delay impact](#shipment-delay-impact); demand spike detection; [order priority](#order-priority); [stockout brief](#stockout-brief) | Classifies unusual sales orders, proposes forecast increases from quoted evidence, marks which orders to protect and rewords the brief |
-| Allocation & Sourcing | Transfer and vendor ranking by cost, lead time and reliability; [transfer advice](#transfer-advice-between-locations) | Rates supplier risk, which can only lower reliability |
+| Allocation & Sourcing | Transfer and vendor ranking by needed date, cost, lead time and reliability; [transfer advice](#transfer-advice-between-locations) | Rates supplier risk, which can only lower reliability |
 | Procurement & Vendor | Draft order and unsent vendor email; [vendor confirmation check](#vendor-confirmation-check); [supplier negotiation](#supplier-negotiation) | Reads replies and recommends a counter-offer; maps the order on the demo run only, checked by code |
 | External Context & Risk | [Weather, trends and shipment tracking](#external-context-advisory); report summaries. Advisory, except for forecast increases a person includes | Summarizes approved reports |
 | Data Quality | Packing list reading and [manifest verification](#shipment-manifests-allocation-claims); [data hygiene watchdog](#data-hygiene-watchdog) | Reads packing lists; picks among hygiene fixes |
@@ -269,7 +269,9 @@ for the [data hygiene watchdog](#data-hygiene-watchdog). Version 1.4 adds
 customer priorities and sales order comments (`customerPriorities`,
 `salesOrderComments`) for [order priority](#order-priority). Version 1.5 adds
 posted sales by location (`itemSalesHistory`) for the
-[sales forecast](#sales-forecast-and-stock-projection).
+[sales forecast](#sales-forecast-and-stock-projection). Version 1.6 adds the
+item vendor catalog and purchase prices (`itemVendors`, `purchasePrices`) for
+[alternative vendors](#replenishment-from-business-central).
 
 The AL compiles against the BC 29.0 symbols with `CodeCop` and
 `PerTenantExtensionCop`, and has been published to the project sandbox, where the
@@ -432,6 +434,9 @@ transfer route times. Reload the open PO lines after enabling it.
   is never suggested, because a transfer order needs a location at both ends;
   for the same reason, lines without a location are not checked this way.
 - Overdue transfers that have not shipped are not counted as arriving.
+- Short locations share one pool of spare stock, so the same units are never
+  suggested twice. Stock that arrives in time is shared out first, to the location
+  running short earliest.
 
 #### Carrier dates in Business Central
 
@@ -462,7 +467,7 @@ kept.
 |---|---|---|
 | Wait | the delay check | records the choice |
 | Transfer | [transfer advice](#transfer-advice-between-locations) | records the choice; create the transfer order yourself |
-| Buy | item card or planning file: fastest vendor, minimum order quantity and multiple | creates a proposal in the approval queue |
+| Buy | item card or planning file: fastest vendor, minimum order quantity and multiple; the total includes the planning file's delivery cost, the order itself does not | creates a proposal in the approval queue |
 | Expedite | you: Business Central holds no expedite cost or time | records your cost and new arrival date |
 
 - A card is valid until its tracking data expires or the first short date
@@ -559,10 +564,11 @@ model. Card briefs are reworded in the background within ten minutes. Item,
 order, shipment and vendor references and quantities are sent to the model
 service.
 
-Only the [planning file](#replenishment-from-business-central) can list several
-vendors per item (put the faster, for example air-freighted, one with its own
-price and lead time). Item cards give one vendor. Without location stock
-(`BC_LOCATION_PLANNING_ENABLED`), B offers only the backorder.
+Several vendors per item come from Business Central's
+[vendor catalog](#replenishment-from-business-central) or the planning file
+(which can also list an air-freighted option with its own price and lead time).
+Without location stock (`BC_LOCATION_PLANNING_ENABLED`), B offers only the
+backorder.
 
 ### Replenishment from Business Central
 
@@ -576,18 +582,33 @@ read app the `IM Planning Read` permission set and set
 vendor, then the item, then the vendor card; minimum order quantity, order
 multiple and last direct cost come from the item. A card is skipped, with a
 reason, if it is not replenished by purchase, is blocked, has no lead time or
-cost, or its vendor uses a foreign currency. Only one vendor is considered and
-cards hold no demand forecast; see the
-[sales forecast](#sales-forecast-and-stock-projection). Stockkeeping units are
-ignored.
+cost, or its vendor uses a foreign currency. Cards hold no demand forecast; see
+the [sales forecast](#sales-forecast-and-stock-projection). Stockkeeping units
+are ignored.
+
+**Alternative vendors** (extension 1.6). A vendor is compared with the card's
+vendor when it is in the item's **Vendor Catalog**, is not blocked, has a lead
+time and has a current purchase price in the company currency and the item's base
+unit. Purchase price lists are read, or the older purchase prices where the
+company still uses those. The price for the smallest quantity counts, so
+discounts for larger quantities are not applied, and its minimum quantity becomes
+that vendor's minimum order. The card's vendor is priced the same way when it has
+a current price, and otherwise at last direct cost. Alternatives change who an
+order goes to, not how much is needed: the planning window stays the card
+vendor's lead time. Business Central holds no freight or capacity.
 
 **Planning file.** Copy
 [planning.example.json](./planning.example.json) to `planning.json` (ignored by
 git), replace the values and set `REPLENISHMENT_PLANNING_FILE` to its path. A
-file entry replaces the whole item card for that SKU, and can add several
-vendors, a `weekly_demand` forecast or a foreign-currency price. In a container
-the file must be mounted, for example as a Compose volume or a Container Apps
-secret volume. Quantities are in the item's base unit and each SKU appears once.
+file entry replaces the whole item card for that SKU, including its catalog
+vendors, and can add several vendors, a `weekly_demand` forecast or a
+foreign-currency price. A vendor may also have `delivery_cost`,
+`max_order_quantity` (more than this in one order rules it out) and
+`shipping_mode`; list a vendor once per way of shipping. The order in Business
+Central does not carry the shipping mode, so the proposal asks you to tell the
+vendor. In a container the file must be mounted, for example as a Compose volume
+or a Container Apps secret volume. Quantities are in the item's base unit and
+each SKU appears once.
 
 **Evaluate replenishment** (`POST /api/replenishment/evaluate`, approver only)
 uses the latest saved snapshot, so load open PO lines first. For each planned
@@ -595,13 +616,19 @@ item:
 
 - required = the larger of the item's reorder point and safety stock plus the
   larger of forecast demand and open sales orders, over the longest vendor lead
-  time;
+  time (catalog alternatives do not count);
 - available = company-wide stock + released and unreleased purchase orders due
   within that time;
 - any shortfall, raised to the minimum order quantity and order multiple,
   becomes a pending proposal with the ranked vendor. Automated runs use no model
   apart from the optional [order check](#demand-order-check) and
   [supplier risk rating](#root-cause-and-policy-memory).
+
+With `DEMAND_FORECAST_ENABLED=true` the [stock projection](#sales-forecast-and-stock-projection)
+also says when stock runs out without a new order. Vendors that would arrive by
+then are ranked first, followed by the least late; late ones are kept, never
+dropped. The proposal lists each choice with its cost, arrival date and days too
+late.
 
 An item is skipped, with a reason, if it is blocked or missing, uses a unit other
 than the base unit, or has an open purchase line without an expected receipt

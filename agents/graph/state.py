@@ -32,6 +32,9 @@ class SupplyChainState(TypedDict, total=False):
     transfer_options: list[dict[str, Any]]
     vendor_options: list[dict[str, Any]]
     max_lead_time_days: float
+    # The day stock runs out without a new order, and the day the order would be placed.
+    needed_by: str
+    as_of: str
     sourcing_weights: dict[str, float]
     sourcing_strategy: str
     selected_vendor_id: str

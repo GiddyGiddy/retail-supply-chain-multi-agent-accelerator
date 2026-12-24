@@ -7,6 +7,7 @@ a person decides.
 
 import json
 import logging
+from decimal import Decimal
 from typing import Any, Literal, TypedDict
 
 from langgraph.graph import END, START, StateGraph
@@ -103,13 +104,20 @@ def _by_rules(options: list[dict[str, Any]], note: str) -> dict[str, Any]:
     )
 
 
+def tier_rank(tier: dict[str, Any]) -> tuple:
+    """Fewest late units, then fewest days late, then the lowest total."""
+    days = tier["max_days_late"]
+    return Decimal(tier["units_short_after"]), 10**6 if days is None else days, tier["total"]
+
+
 def _prefer_tier(options: list[dict[str, Any]], vendor_id: str | None) -> list[dict[str, Any]]:
     """Switch option A to another vendor tier that code costed, if the model asked for one that helps."""
     chosen = []
     for option in options:
-        tier = next((
+        # A vendor has one tier per way of shipping, so take its best.
+        tier = min((
             tier for tier in option.get("tiers", []) if tier["vendor_id"] == vendor_id and tier["helps"]
-        ), None)
+        ), key=tier_rank, default=None)
         chosen.append({**option, **tier} if option["key"] == "A" and option["feasible"] and tier else option)
     return chosen
 

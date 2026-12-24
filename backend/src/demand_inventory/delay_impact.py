@@ -315,7 +315,7 @@ def delay_impacts(
 
     stock = {item.number: item for item in demand.items}
     forecasting = forecast_enabled()
-    planning = merged_items(demand.planning_rows) if forecasting else {}
+    planning = merged_items(demand) if forecasting else {}
     impacts = []
     for number in sorted({po_lines[line_id][1].item_number for line_id in allocations}):
         item_lines = [pair for pair in po_lines.values() if pair[1].item_number == number]

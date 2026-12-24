@@ -238,6 +238,39 @@ def test_transfer_that_cannot_cover_deficit_falls_back_to_ranked_approved_vendor
     assert set(ranked_ids) == {"SLOW-CHEAP", "BALANCED"}
 
 
+def test_late_options_are_kept_and_ranked_least_late_first() -> None:
+    state = {
+        "sku": "SKU-1", "calculated_deficit": 40, "needed_by": "2027-01-03", "as_of": "2027-01-01",
+        "vendor_options": [
+            _vendor("SLOW-CHEAP", unit_cost=1.0, lead_time_days=20), _vendor("LESS-LATE", lead_time_days=5),
+        ],
+    }
+    result = allocate_sourcing(state)
+
+    assert result["selected_vendor_id"] == "LESS-LATE"
+    ranking = result["sourcing_analysis"]["ranking"]
+    assert [(c["source_id"], c["arrives"], c["days_late"]) for c in ranking] == [
+        ("LESS-LATE", "2027-01-06", 3), ("SLOW-CHEAP", "2027-01-21", 18),
+    ]
+
+
+def test_an_option_over_capacity_is_left_out_and_the_shipping_mode_is_passed_on() -> None:
+    state = {
+        "sku": "SKU-1", "calculated_deficit": 100, "needed_by": "2027-01-10", "as_of": "2027-01-01",
+        "vendor_options": [
+            _vendor("SMALL", unit_cost=1.0, lead_time_days=2, max_order_quantity=50),
+            _vendor("V1", unit_cost=2.0, lead_time_days=30, shipping_mode="sea"),
+            _vendor("V1", unit_cost=2.0, delivery_cost=400.0, lead_time_days=5, shipping_mode="air"),
+        ],
+    }
+    result = allocate_sourcing(state)
+
+    assert [(c["source_id"], c["shipping_mode"]) for c in result["sourcing_analysis"]["ranking"]] == [
+        ("V1", "air"), ("V1", "sea"),
+    ]
+    assert "Ship by air" in build_proposal({**state, **result})["summary"]
+
+
 def test_sourcing_raises_when_nothing_eligible_and_skips_zero_deficit() -> None:
     try:
         allocate_sourcing({"sku": "SKU-1", "calculated_deficit": 5, "vendor_options": [_vendor("V", approved=False)]})

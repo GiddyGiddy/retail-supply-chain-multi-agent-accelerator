@@ -77,7 +77,7 @@ def advise(
     destinations = targets if targets is not None else {
         code_of(line.location_id) for number, line in po_lines if (number, line.sequence) in late
     }
-    shortages = []
+    needs: list[tuple[date, str, Decimal]] = []
     # A transfer order needs a location at both ends, so "" is neither a target nor a source.
     for target in sorted(code for code in destinations if code):
         planned, delayed = supply_for([pair for pair in po_lines if code_of(pair[1].location_id) == target])
@@ -113,40 +113,54 @@ def advise(
         ]
         if not extra:
             continue
-        short, first = sum((quantity for _, quantity in extra), ZERO), extra[0][0].due
-        if stock.get("", ZERO) > 0:
-            warnings.add(
-                f"{stock['']:f} units have no location, so no transfer order can move them. "
-                "If they are physically in a warehouse, correct that in Business Central."
-            )
+        needs.append((extra[0][0].due, target, sum((quantity for _, quantity in extra), ZERO)))
 
-        sources = []
-        for source, quantity in stock.items():
-            if source in (target, ""):
-                continue
-            committed = sum((s.quantity - s.shipped_quantity for code, s in sold if code == source), ZERO)
-            committed += sum((t.outstanding_quantity for t in transfers if t.from_location == source), ZERO)
-            surplus = quantity - committed - safety(source)
-            if surplus <= 0:
-                continue
-            days = routes.get((source, target))
-            days = None if days is None or days < 0 else days
-            arrives = None if days is None else today + timedelta(days=days)
-            in_time = None if arrives is None else arrives <= first
-            rank = ({True: 0, None: 1, False: 2}[in_time], days if days is not None else 0, -surplus, source)
-            sources.append((rank, source, surplus, days, arrives, in_time))
+    if needs and stock.get("", ZERO) > 0:
+        warnings.add(
+            f"{stock['']:f} units have no location, so no transfer order can move them. "
+            "If they are physically in a warehouse, correct that in Business Central."
+        )
+    # One pool of spare stock for all locations, so the same units are never offered twice.
+    spare = {}
+    for source, quantity in stock.items():
+        if not source:
+            continue
+        committed = sum((s.quantity - s.shipped_quantity for code, s in sold if code == source), ZERO)
+        committed += sum((t.outstanding_quantity for t in transfers if t.from_location == source), ZERO)
+        spare[source] = quantity - committed - safety(source)
 
-        remaining, suggestions = short, []
-        for _, source, surplus, days, arrives, in_time in sorted(sources):
-            if remaining <= 0:
-                break
-            quantity = min(surplus, remaining)
-            remaining -= quantity
-            suggestions.append(TransferSuggestion(
-                from_location=source, quantity=quantity, transit_days=days, arrives=arrives, in_time=in_time,
-            ))
-        shortages.append(LocalShortage(
+    needs.sort()
+    remaining = {target: short for _, target, short in needs}
+    suggestions: dict[str, list[TransferSuggestion]] = {target: [] for _, target, _ in needs}
+    # Stock that arrives in time is shared out first, the location running short first ahead of the others.
+    # Only then is late stock offered, so it never takes units another location could receive in time.
+    for too_late in (False, True):
+        for first, target, _ in needs:
+            sources = []
+            for source, surplus in spare.items():
+                days = routes.get((source, target))
+                days = None if days is None or days < 0 else days
+                arrives = None if days is None else today + timedelta(days=days)
+                in_time = None if arrives is None else arrives <= first
+                if source == target or surplus <= 0 or (in_time is False) != too_late:
+                    continue
+                rank = ({True: 0, None: 1, False: 2}[in_time], days if days is not None else 0, -surplus, source)
+                sources.append((rank, source, days, arrives, in_time))
+            for _, source, days, arrives, in_time in sorted(sources):
+                if remaining[target] <= 0:
+                    break
+                quantity = min(spare[source], remaining[target])
+                remaining[target] -= quantity
+                spare[source] -= quantity
+                suggestions[target].append(TransferSuggestion(
+                    from_location=source, quantity=quantity, transit_days=days, arrives=arrives, in_time=in_time,
+                ))
+
+    shortages = [
+        LocalShortage(
             location_code=target, short_quantity=short, first_short_date=first,
-            suggestions=suggestions, uncovered_quantity=remaining,
-        ))
+            suggestions=suggestions[target], uncovered_quantity=remaining[target],
+        )
+        for first, target, short in sorted(needs, key=lambda need: need[1])
+    ]
     return shortages, sorted(warnings)

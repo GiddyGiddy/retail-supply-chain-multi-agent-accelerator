@@ -1,17 +1,57 @@
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
+from uuid import UUID
 
 import pytest
 
 import src.app as api_app
 import test_allocation_validation as allocation_tests
+from src.allocation_sourcing.transfer_advice import advise
 from src.external_context.collection import collection_scope
-from src.integrations.business_central_reader import OpenPurchaseOrders
+from src.integrations.business_central_reader import (
+    LocationSnapshot, LocationStockView, OpenPurchaseOrders, SalesLineView, TransferRouteView,
+)
 from src.models import ExternalContextLiveRun
 from test_allocation_validation import FakeResolver, _snapshot, _store_snapshot, _submit, _validate
 
 api = allocation_tests.api
 TODAY = datetime.now(timezone.utc).date()
 AFTERSHIP = "0b02015fc7fd4f3c8d5490cece4d124d"
+
+
+def test_two_short_locations_are_never_offered_the_same_spare_units():
+    near, far = UUID(int=1), UUID(int=2)
+    snapshot = LocationSnapshot.model_construct(
+        codes={str(near): "NEAR", str(far): "FAR"},
+        stock=[LocationStockView.model_construct(
+            item_number="X", location_code="DONOR", in_transit=False, quantity=Decimal(10),
+        )],
+        transfers=[], safety=[],
+        # The donor reaches NEAR at once and FAR only after its orders are due.
+        routes=[
+            TransferRouteView.model_construct(from_location="DONOR", to_location="NEAR", transit_days=1),
+            TransferRouteView.model_construct(from_location="DONOR", to_location="FAR", transit_days=30),
+        ],
+    )
+
+    def offered(far_due: int, near_due: int) -> dict[str, list[str]]:
+        sales = [
+            SalesLineView.model_construct(
+                order_number=f"SO-{due}", sequence=1, location_id=location, quantity=Decimal(10),
+                shipped_quantity=Decimal(0), shipment_date=date.fromisoformat(_day(due)),
+            )
+            for location, due in ((far, far_due), (near, near_due))
+        ]
+        found, _ = advise(
+            "X", snapshot, [], set(), sales, lambda lines: ([], []), safety_default=Decimal(0),
+            today=TODAY, targets={"NEAR", "FAR"}, all_short=True,
+        )
+        return {s.location_code: [str(t.quantity) for t in s.suggestions] for s in found}
+
+    # FAR runs short first but cannot get them in time, so they go where they help.
+    assert offered(far_due=5, near_due=8) == {"FAR": [], "NEAR": ["10"]}
+    # In time for both, the location running short first is served.
+    assert offered(far_due=40, near_due=45) == {"FAR": ["10"], "NEAR": []}
 
 
 def _day(offset: int) -> str:
