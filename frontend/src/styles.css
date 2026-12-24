@@ -39,9 +39,11 @@ h2 { font-size: 19px; margin: 0; letter-spacing: -.3px; }
 .status-pill { display: inline-flex; gap: 7px; align-items: center; border-radius: 100px; padding: 6px 10px; background: #eef3f1; color: #52666d; font-size: 11px; font-weight: 700; text-transform: capitalize; }
 .status-pill.online, .status-pill.approved { color: #28714d; background: #e7f6ec; }
 .status-pill.offline, .status-pill.rejected { color: #9c4545; background: #fbeaea; }
-.agent-list { list-style: none; margin: 16px 0 0; padding: 0; display: grid; gap: 12px; }
-.agent-row { display: flex; justify-content: space-between; gap: 16px; align-items: flex-start; padding-top: 12px; border-top: 1px solid #e3ebe8; }
+.agent-list { list-style: none; margin: 16px 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 20px; }
+.agent-row { padding-top: 12px; border-top: 1px solid #e3ebe8; }
 .agent-row p { margin: 2px 0 0; font-size: 13px; }
+.agent-functions { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; }
+.agent-functions li { display: flex; justify-content: space-between; gap: 12px; align-items: center; font-size: 13px; }
 .agent-row .status-pill { white-space: nowrap; text-transform: none; }
 .status-dot { height: 7px; width: 7px; background: #38a66a; border-radius: 100%; }
 .offline .status-dot { background: #c76161; }

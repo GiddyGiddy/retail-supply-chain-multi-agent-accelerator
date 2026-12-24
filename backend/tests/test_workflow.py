@@ -346,15 +346,31 @@ def test_supplier_notes_can_only_lower_reliability_within_bounds() -> None:
     assert "risk_warning" in failing["sourcing_analysis"]
 
 
-def test_agent_catalog_marks_which_agents_use_llm(monkeypatch) -> None:
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    catalog = {agent["id"]: agent for agent in agent_catalog()}
-    assert catalog["demand_inventory"]["uses_llm"] is False
-    assert catalog["demand_inventory"]["execution_mode"] == "deterministic"
-    assert catalog["allocation_sourcing"]["llm_mode"] == "optional"
-    assert catalog["procurement_vendor"]["execution_mode"] == "deterministic_fallback"
+def test_agent_catalog_shows_how_each_job_runs(monkeypatch) -> None:
+    for name in (
+        "OPENAI_API_KEY", "AZURE_OPENAI_ENDPOINT", "NEGOTIATION_ENABLED", "VENDOR_CONFIRMATION_ENABLED",
+        "EXCEPTION_STRATEGY_ENABLED", "BC_WEBHOOKS_ENABLED",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+    def modes() -> dict[str, str]:
+        return {job["name"]: job["mode"] for agent in agent_catalog() for job in agent["functions"]}
+
+    assert modes()["Shortage calculation"] == "deterministic"
+    assert modes()["Supplier risk rating"] == "deterministic_fallback"
+    assert modes()["Supplier negotiation"] == "off"
+    monkeypatch.setenv("NEGOTIATION_ENABLED", "true")
+    monkeypatch.setenv("VENDOR_CONFIRMATION_ENABLED", "true")
+    monkeypatch.setenv("EXCEPTION_STRATEGY_ENABLED", "true")
+    # Without a model, replies still reach a person, but a pasted confirmation cannot be read at all.
+    assert modes()["Supplier negotiation"] == "deterministic_fallback"
+    assert modes()["Vendor confirmation check"] == "off"
+    # A demand spike needs both switches.
+    assert modes()["Demand spike detection"] == "off"
+    monkeypatch.setenv("BC_WEBHOOKS_ENABLED", "true")
     monkeypatch.setenv("OPENAI_API_KEY", "test")
-    assert {a["id"]: a for a in agent_catalog()}["procurement_vendor"]["execution_mode"] == "llm"
+    assert modes()["Demand spike detection"] == "deterministic"
+    assert modes()["Vendor confirmation check"] == "llm"
 
 
 def test_large_order_value_requires_escalated_review() -> None:

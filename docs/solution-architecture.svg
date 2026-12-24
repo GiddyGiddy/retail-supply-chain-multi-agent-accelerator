@@ -117,60 +117,67 @@
 <path d="M440,156 L440,430 L400,430" fill="none" stroke="#374151" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#ah)"/>
 <text x="434" y="225" class="l" text-anchor="end">validate token</text>
 <rect x="480" y="240" width="720" height="510" rx="12" fill="#ffffff" stroke="#9ca3af" stroke-width="1.5" stroke-dasharray="6 4"/>
-<text x="500" y="262" class="hg">LangGraph supervisor workflow (runs inside the API container)</text>
-<rect x="500" y="290" width="300" height="200" rx="10" fill="#f5f0ff" stroke="#7c3aed" stroke-width="2" stroke-dasharray="6 4"/>
-<use href="#ic-agent" x="512" y="302" width="36" height="36"/>
-<text x="558" y="320" class="t">Orchestrator</text>
-<text x="558" y="340" class="s">gpt-6-luna planner when configured</text>
-<text x="558" y="356" class="s">deterministic plan as fallback</text>
-<text x="558" y="372" class="s">routing matrix to downstream nodes</text>
-<text x="558" y="388" class="s">retry twice, then human review</text>
-<text x="790" y="484" class="tag" text-anchor="end" fill="#7c3aed">agent - LLM</text>
-<rect x="860" y="290" width="320" height="90" rx="10" fill="#fff7ed" stroke="#c2410c" stroke-width="2"/>
-<use href="#ic-agent" x="872" y="302" width="36" height="36"/>
-<text x="918" y="320" class="t">Demand &amp; Inventory</text>
-<text x="918" y="340" class="s">no LLM - deterministic Python</text>
-<text x="918" y="356" class="s">deficit = max(0, safety - on_hand)</text>
-<text x="1170" y="374" class="tag" text-anchor="end" fill="#c2410c">agent - no LLM</text>
-<rect x="860" y="395" width="320" height="105" rx="10" fill="#fff7ed" stroke="#c2410c" stroke-width="2"/>
-<use href="#ic-agent" x="872" y="407" width="36" height="36"/>
-<text x="918" y="425" class="t">Allocation &amp; Sourcing</text>
-<text x="918" y="445" class="s">transfer vs. approved-vendor ranking</text>
-<text x="918" y="461" class="s">weighted cost, lead time, reliability</text>
-<text x="918" y="477" class="s">optional LLM can only lower reliability</text>
-<text x="1170" y="494" class="tag" text-anchor="end" fill="#c2410c">deterministic + optional LLM</text>
-<rect x="860" y="515" width="320" height="105" rx="10" fill="#f5f0ff" stroke="#7c3aed" stroke-width="2" stroke-dasharray="6 4"/>
-<use href="#ic-agent" x="872" y="527" width="36" height="36"/>
-<text x="918" y="545" class="t">Procurement &amp; Vendor</text>
-<text x="918" y="565" class="s">LLM function calling maps the PO</text>
-<text x="918" y="581" class="s">Python verifies exact match, then writes</text>
-<text x="918" y="597" class="s">Draft PO as JSON, XML or EDI 850</text>
-<text x="1170" y="614" class="tag" text-anchor="end" fill="#7c3aed">agent - LLM</text>
-<rect x="500" y="640" width="680" height="80" rx="10" fill="#fff7ed" stroke="#c2410c" stroke-width="2"/>
-<text x="520" y="670" class="t">Human approval hold (HITL gate)</text>
-<text x="520" y="690" class="s">proposal is stored as a pending approval in PostgreSQL</text>
-<text x="520" y="706" class="s">ERP draft PO and vendor email only after po_approved and value &lt; $50k</text>
-<text x="1170" y="714" class="tag" text-anchor="end" fill="#c2410c">gate</text>
-<path d="M800,330 L860,330" fill="none" stroke="#374151" stroke-width="1.8" marker-end="url(#ah)"/>
-<text x="830" y="322" class="l" text-anchor="middle">route</text>
-<path d="M800,447 L860,447" fill="none" stroke="#374151" stroke-width="1.8" marker-end="url(#ah)"/>
-<path d="M800,470 L830,470 L830,565 L860,565" fill="none" stroke="#374151" stroke-width="1.8" marker-end="url(#ah)"/>
-<path d="M1020,610 L1020,640" fill="none" stroke="#374151" stroke-width="1.8" marker-end="url(#ah)"/>
-<text x="1032" y="630" class="l" text-anchor="start">proposal</text>
-<path d="M400,470 L500,470" fill="none" stroke="#374151" stroke-width="1.8" marker-end="url(#ah)"/>
-<text x="450" y="462" class="l" text-anchor="middle">run command</text>
+<text x="500" y="262" class="hg">Seven agents (run inside the API container)</text>
+<rect x="500" y="274" width="680" height="92" rx="10" fill="#f5f0ff" stroke="#7c3aed" stroke-width="2" stroke-dasharray="6 4"/>
+<use href="#ic-agent" x="512" y="286" width="36" height="36"/>
+<text x="558" y="300" class="t">Supervisor / Orchestrator</text>
+<text x="558" y="320" class="s">plans and routes the replenishment graph; retries twice, then human review</text>
+<text x="558" y="336" class="s">ranks exception options (model); delay decision cards (code)</text>
+<text x="1170" y="358" class="tag" text-anchor="end" fill="#7c3aed">agent - LLM</text>
+<rect x="500" y="378" width="335" height="92" rx="10" fill="#fff7ed" stroke="#c2410c" stroke-width="2"/>
+<use href="#ic-agent" x="512" y="390" width="36" height="36"/>
+<text x="558" y="404" class="t">Demand &amp; Inventory</text>
+<text x="558" y="424" class="s">shortage calculation, delay impact,</text>
+<text x="558" y="440" class="s">demand spike detection</text>
+<text x="825" y="462" class="tag" text-anchor="end" fill="#c2410c">agent - no LLM</text>
+<rect x="845" y="378" width="335" height="92" rx="10" fill="#fff7ed" stroke="#c2410c" stroke-width="2"/>
+<use href="#ic-agent" x="857" y="390" width="36" height="36"/>
+<text x="903" y="404" class="t">Allocation &amp; Sourcing</text>
+<text x="903" y="424" class="s">vendor ranking, transfer advice;</text>
+<text x="903" y="440" class="s">model can only lower reliability</text>
+<text x="1170" y="462" class="tag" text-anchor="end" fill="#c2410c">deterministic + optional LLM</text>
+<rect x="500" y="480" width="335" height="92" rx="10" fill="#f5f0ff" stroke="#7c3aed" stroke-width="2" stroke-dasharray="6 4"/>
+<use href="#ic-agent" x="512" y="492" width="36" height="36"/>
+<text x="558" y="506" class="t">Procurement &amp; Vendor</text>
+<text x="558" y="526" class="s">draft order and supplier email,</text>
+<text x="558" y="542" class="s">confirmation checks, negotiation</text>
+<text x="825" y="564" class="tag" text-anchor="end" fill="#7c3aed">agent - LLM</text>
+<rect x="845" y="480" width="335" height="92" rx="10" fill="#f5f0ff" stroke="#7c3aed" stroke-width="2" stroke-dasharray="6 4"/>
+<use href="#ic-agent" x="857" y="492" width="36" height="36"/>
+<text x="903" y="506" class="t">External Context &amp; Risk</text>
+<text x="903" y="526" class="s">weather, trends, shipment tracking,</text>
+<text x="903" y="542" class="s">report summaries; advisory only</text>
+<text x="1170" y="564" class="tag" text-anchor="end" fill="#7c3aed">agent - LLM</text>
+<rect x="500" y="582" width="335" height="92" rx="10" fill="#f5f0ff" stroke="#7c3aed" stroke-width="2" stroke-dasharray="6 4"/>
+<use href="#ic-agent" x="512" y="594" width="36" height="36"/>
+<text x="558" y="608" class="t">Data Quality</text>
+<text x="558" y="628" class="s">packing lists, manifest checks,</text>
+<text x="558" y="644" class="s">data hygiene watchdog</text>
+<text x="825" y="666" class="tag" text-anchor="end" fill="#7c3aed">agent - LLM</text>
+<rect x="845" y="582" width="335" height="92" rx="10" fill="#f5f0ff" stroke="#7c3aed" stroke-width="2" stroke-dasharray="6 4"/>
+<use href="#ic-agent" x="857" y="594" width="36" height="36"/>
+<text x="903" y="608" class="t">Policy Memory</text>
+<text x="903" y="628" class="s">lessons from rejections and edits,</text>
+<text x="903" y="644" class="s">root cause review</text>
+<text x="1170" y="666" class="tag" text-anchor="end" fill="#7c3aed">agent - LLM</text>
+<rect x="500" y="684" width="680" height="58" rx="10" fill="#fff7ed" stroke="#c2410c" stroke-width="2"/>
+<text x="520" y="708" class="t">Human approval (HITL gate)</text>
+<text x="520" y="730" class="s">proposals wait in the queue; draft orders and supplier emails need a person</text>
+<text x="1170" y="736" class="tag" text-anchor="end" fill="#c2410c">gate</text>
+<path d="M400,470 L480,470" fill="none" stroke="#374151" stroke-width="1.8" marker-end="url(#ah)"/>
+<text x="440" y="462" class="l" text-anchor="middle">run</text>
 <text x="1270" y="229" class="hg2">External services</text>
 <rect x="1270" y="250" width="420" height="80" rx="10" fill="#f3f4f6" stroke="#6b7280" stroke-width="2"/>
 <circle cx="1300" cy="280" r="18" fill="#6b7280"/>
 <text x="1300" y="285" text-anchor="middle" style="font-size:13px;font-weight:700;fill:#fff">AI</text>
 <text x="1328" y="280" class="t">Azure OpenAI (gpt-6-luna)</text>
-<text x="1328" y="300" class="s">planner, sourcing risk notes,</text>
-<text x="1328" y="316" class="s">PO field mapping - all optional</text>
+<text x="1328" y="300" class="s">planning, ranking, reading replies and</text>
+<text x="1328" y="316" class="s">documents; code computes the figures</text>
 <rect x="1270" y="350" width="420" height="80" rx="10" fill="#f3f4f6" stroke="#6b7280" stroke-width="2"/>
 <use href="#ic-bc" x="1282" y="362" width="36" height="36"/>
 <text x="1328" y="380" class="t">Dynamics 365 Business Central</text>
-<text x="1328" y="400" class="s">Draft purchase orders only (API v2.0)</text>
-<text x="1328" y="416" class="s">writes off: BC_WRITES_ENABLED=false</text>
+<text x="1328" y="400" class="s">live sandbox reads (API v2.0)</text>
+<text x="1328" y="416" class="s">draft purchase orders only after approval</text>
 <rect x="1270" y="450" width="420" height="80" rx="10" fill="#f3f4f6" stroke="#6b7280" stroke-width="2"/>
 <circle cx="1300" cy="480" r="18" fill="#6b7280"/>
 <text x="1300" y="485" text-anchor="middle" style="font-size:13px;font-weight:700;fill:#fff">GH</text>
@@ -179,7 +186,7 @@
 <text x="1328" y="516" class="s">updates the Container Apps</text>
 <path d="M1200,290 L1270,290" fill="none" stroke="#374151" stroke-width="1.8" marker-end="url(#ah)"/>
 <text x="1235" y="282" class="l" text-anchor="middle">LLM calls</text>
-<path d="M1180,570 L1250,570 L1250,400 L1270,400" fill="none" stroke="#374151" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#ah)"/>
+<path d="M1180,690 L1250,690 L1250,400 L1270,400" fill="none" stroke="#374151" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#ah)"/>
 <text x="1258" y="560" class="l" text-anchor="start">draft PO</text>
 <path d="M1400,530 L1400,700 L1230,700" fill="none" stroke="#374151" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#ah)"/>
 <text x="1315" y="692" class="l" text-anchor="middle">OIDC deploy</text>
@@ -233,9 +240,9 @@
 <rect x="310" y="970" width="26" height="18" rx="4" fill="#ecfdf5" stroke="#0f766e" stroke-width="2"/>
 <text x="344" y="984" class="s">Container App</text>
 <rect x="500" y="970" width="26" height="18" rx="4" fill="#f5f0ff" stroke="#7c3aed" stroke-width="2" stroke-dasharray="6 4"/>
-<text x="534" y="984" class="s">Agent node using an LLM</text>
+<text x="534" y="984" class="s">Agent that can use the model</text>
 <rect x="760" y="970" width="26" height="18" rx="4" fill="#fff7ed" stroke="#c2410c" stroke-width="2"/>
-<text x="794" y="984" class="s">Deterministic node</text>
+<text x="794" y="984" class="s">Mostly code</text>
 <rect x="960" y="970" width="26" height="18" rx="4" fill="#f3f4f6" stroke="#6b7280" stroke-width="2"/>
 <text x="994" y="984" class="s">External service</text>
 <text x="40" y="1014" class="s">Azure icons: Microsoft Azure Architecture Icons. Business Central: Microsoft Dynamics 365 icons. Container Apps use the Container Apps Environments icon; agent nodes use the Bot Services icon.</text>

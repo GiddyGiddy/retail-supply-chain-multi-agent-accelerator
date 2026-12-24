@@ -316,14 +316,16 @@ class ApprovalResponse(BaseModel):
     confirmation: VendorConfirmationResponse | None = None
 
 
+class AgentFunction(BaseModel):
+    name: str
+    mode: Literal["llm", "deterministic", "deterministic_fallback", "off"]
+
+
 class AgentInfo(BaseModel):
     id: str
     name: str
-    uses_llm: bool
-    llm_mode: Literal["always", "optional", "never"]
-    execution_mode: Literal["llm", "deterministic", "deterministic_fallback"]
-    technology: str
     responsibility: str
+    functions: list[AgentFunction]
 
 
 class AgentRunResponse(BaseModel):

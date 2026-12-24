@@ -1,80 +1,103 @@
+"""The seven agents shown to people, each with its jobs and how each job runs right now.
+
+This is the logical grouping. The jobs live in their own modules and LangGraph graphs.
+"""
+
 import os
-from typing import TypedDict
+from typing import NamedTuple
 
 from agents.llm import llm_configured
 
 
-class AgentProfile(TypedDict):
+class Job(NamedTuple):
+    name: str
+    model: bool = False  # can call the model
+    needs_model: bool = False  # does nothing without one, rather than falling back to rules
+    flags: tuple[str, ...] = ()  # environment switches that must all be "true"
+
+
+class AgentProfile(NamedTuple):
     id: str
     name: str
-    uses_llm: bool
-    llm_mode: str  # "always", "optional" or "never"
-    technology: str
     responsibility: str
+    jobs: tuple[Job, ...]
 
 
-AGENT_CATALOG: list[AgentProfile] = [
-    {
-        "id": "external_context",
-        "name": "External Context & Risk",
-        "uses_llm": True,
-        "llm_mode": "optional",
-        "technology": "Read-only MCP provider tools and optional approved-report summarization",
-        "responsibility": "Provides advisory observations and unverified report findings; never changes orders.",
-    },
-    {
-        "id": "orchestrator",
-        "name": "Orchestrator",
-        "uses_llm": True,
-        "llm_mode": "always",
-        "technology": "LLM reasoning (planning) with deterministic fallback",
-        "responsibility": (
-            "Decomposes the objective, routes tasks and recovers from node failures. As Exception and "
-            "Trade-Off Strategist it ranks mitigation options for live delay, supplier and demand exceptions."
+AGENT_CATALOG: tuple[AgentProfile, ...] = (
+    AgentProfile(
+        "orchestrator", "Supervisor / Orchestrator",
+        "Plans and routes work, and weighs the ways to handle a shortage or exception.",
+        (
+            Job("Planning and routing (model on the demo run only)", model=True),
+            Job("Exception strategist", model=True, flags=("EXCEPTION_STRATEGY_ENABLED",)),
+            Job("Delay decision cards"),
         ),
-    },
-    {
-        "id": "demand_inventory",
-        "name": "Demand & Inventory",
-        "uses_llm": False,
-        "llm_mode": "never",
-        "technology": "Deterministic Python (events, forecasting, WMS/ERP lookups)",
-        "responsibility": "Compares stock with safety thresholds and computes the exact deficit.",
-    },
-    {
-        "id": "allocation_sourcing",
-        "name": "Allocation & Sourcing",
-        "uses_llm": False,
-        "llm_mode": "optional",
-        "technology": "Deterministic multi-criteria optimisation; LLM only reads unstructured supplier notes",
-        "responsibility": "Chooses transfer or approved vendor by cost, lead time, MOQ and reliability.",
-    },
-    {
-        "id": "procurement_vendor",
-        "name": "Procurement & Vendor",
-        "uses_llm": True,
-        "llm_mode": "always",
-        "technology": "LLM function calling for PO mapping + deterministic Business Central HTTP client",
-        "responsibility": "Maps sourcing results to the Business Central PO schema; code performs the write.",
-    },
-]
+    ),
+    AgentProfile(
+        "demand_inventory", "Demand & Inventory", "Compares stock and incoming supply with demand.",
+        (
+            Job("Shortage calculation"),
+            Job("Delay impact"),
+            Job("Demand spike detection", flags=("EXCEPTION_STRATEGY_ENABLED", "BC_WEBHOOKS_ENABLED")),
+        ),
+    ),
+    AgentProfile(
+        "allocation_sourcing", "Allocation & Sourcing", "Decides where the missing units should come from.",
+        (
+            Job("Vendor and transfer ranking"),
+            Job("Supplier risk rating", model=True),
+            Job("Transfer advice between locations", flags=("BC_LOCATION_PLANNING_ENABLED",)),
+        ),
+    ),
+    AgentProfile(
+        "procurement_vendor", "Procurement & Vendor", "Prepares orders and handles what suppliers reply.",
+        (
+            Job("Draft order and supplier email (model on the demo run only)", model=True),
+            Job("Vendor confirmation check", model=True, needs_model=True, flags=("VENDOR_CONFIRMATION_ENABLED",)),
+            Job("Supplier negotiation", model=True, flags=("NEGOTIATION_ENABLED",)),
+        ),
+    ),
+    AgentProfile(
+        "external_context", "External Context & Risk",
+        "Collects outside signals. They are advisory and never change order quantities.",
+        (
+            Job("Weather, trends and shipment tracking", flags=("EXTERNAL_CONTEXT_ENABLED",)),
+            Job("Report summaries", model=True, needs_model=True, flags=("EXTERNAL_CONTEXT_LLM_ENABLED",)),
+        ),
+    ),
+    AgentProfile(
+        "data_quality", "Data Quality", "Keeps the data that planning relies on usable.",
+        (
+            Job("Packing list reading", model=True, needs_model=True, flags=("PACKING_LIST_EXTRACTION_ENABLED",)),
+            Job("Manifest verification"),
+            Job("Data hygiene checks", model=True),
+        ),
+    ),
+    AgentProfile(
+        "policy_memory", "Policy Memory", "Learns from what approvers reject or change.",
+        (
+            Job("Lessons from rejections and edits", flags=("POLICY_MEMORY_ENABLED",)),
+            Job("Root cause review", model=True, needs_model=True, flags=("POLICY_MEMORY_ENABLED",)),
+        ),
+    ),
+)
+
+
+def _mode(job: Job, llm: bool) -> str:
+    switched_off = any(os.getenv(flag, "").strip().lower() != "true" for flag in job.flags)
+    if switched_off or (job.needs_model and not llm):
+        return "off"
+    if not job.model:
+        return "deterministic"
+    return "llm" if llm else "deterministic_fallback"
 
 
 def agent_catalog() -> list[dict]:
     llm = llm_configured()
     return [
         {
-            **profile,
-            "execution_mode": (
-                "deterministic"
-                if profile["llm_mode"] == "never"
-                else "llm"
-                if llm and (
-                    profile["id"] != "external_context"
-                    or os.getenv("EXTERNAL_CONTEXT_LLM_ENABLED", "").lower() == "true"
-                )
-                else "deterministic_fallback"
-            ),
+            "id": agent.id, "name": agent.name, "responsibility": agent.responsibility,
+            "functions": [{"name": job.name, "mode": _mode(job, llm)} for job in agent.jobs],
         }
-        for profile in AGENT_CATALOG
+        for agent in AGENT_CATALOG
     ]
