@@ -13,6 +13,14 @@
           "min_order_quantity": 1,
           "delivery_cost": 0,
           "on_time_rate": 0.9
+        },
+        {
+          "vendor_id": "V00020",
+          "unit_cost": 6.5,
+          "lead_time_days": 3,
+          "min_order_quantity": 1,
+          "delivery_cost": 40,
+          "on_time_rate": 0.95
         }
       ]
     }

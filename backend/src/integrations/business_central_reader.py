@@ -127,6 +127,8 @@ class PurchaseOrderLineView(BaseModel):
     received_quantity: Decimal
     expected_receipt_date: date | None
     etag: str | None
+    # Set on unreleased receipts, which are listed without their order header.
+    order_number: str | None = None
 
 
 class PurchaseOrderView(BaseModel):
@@ -451,7 +453,8 @@ class BusinessCentralReadClient:
                 if order.status == "Open":
                     continue
                 unreleased_receipts.extend(
-                    line for line in self._item_lines(raw, order.id, token)
+                    line.model_copy(update={"order_number": order.number})
+                    for line in self._item_lines(raw, order.id, token)
                     if line.item_number in item_numbers and line.quantity > line.received_quantity
                 )
             headers = self._pages(

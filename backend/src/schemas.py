@@ -128,6 +128,38 @@ class DecisionCardResponse(BaseModel):
         return value if value is None or value.tzinfo else value.replace(tzinfo=timezone.utc)
 
 
+class ExceptionDecisionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    option: Literal["A", "B", "C"]
+    version: str = Field(min_length=64, max_length=64)
+
+
+class ExceptionCaseResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    kind: str
+    item_number: str
+    status: str
+    trigger: dict
+    facts: dict | None = None
+    options: list | None = None
+    analysis: dict | None = None
+    version: str | None = None
+    error: str | None = None
+    expires_at: datetime
+    created_at: datetime
+    choice: str | None = None
+    decided_by: str | None = None
+    decided_at: datetime | None = None
+    approval_id: str | None = None
+
+    @field_serializer("expires_at", "created_at", "decided_at")
+    def utc(self, value: datetime | None) -> datetime | None:
+        return value if value is None or value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
 class VendorConfirmationRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
