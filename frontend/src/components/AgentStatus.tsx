@@ -5,11 +5,8 @@ import { apiRequest } from "../api";
 interface AgentInfo {
   id: string;
   name: string;
-  uses_llm: boolean;
-  llm_mode: "always" | "optional" | "never";
-  execution_mode: "llm" | "deterministic" | "deterministic_fallback";
-  technology: string;
   responsibility: string;
+  functions: { name: string; mode: "llm" | "deterministic" | "deterministic_fallback" | "off" }[];
 }
 
 interface AgentStatusProps {
@@ -17,10 +14,11 @@ interface AgentStatusProps {
   account: AccountInfo | null;
 }
 
-const modeLabel: Record<AgentInfo["execution_mode"], string> = {
+const modeLabel: Record<AgentInfo["functions"][number]["mode"], string> = {
   llm: "LLM active",
   deterministic: "Code only",
   deterministic_fallback: "LLM off · fallback",
+  off: "Off",
 };
 
 export function AgentStatus({ apiOnline, account }: AgentStatusProps) {
@@ -52,15 +50,16 @@ export function AgentStatus({ apiOnline, account }: AgentStatusProps) {
         <ul className="agent-list" aria-label="Agent roster">
           {agents.map((agent) => (
             <li key={agent.id} className="agent-row">
-              <div>
-                <strong>{agent.name}</strong>
-                <p className="muted">{agent.responsibility}</p>
-                <p className="muted">{agent.technology}</p>
-              </div>
-              <span className={`status-pill ${agent.execution_mode === "llm" ? "online" : ""}`}>
-                {modeLabel[agent.execution_mode]}
-                {agent.llm_mode === "optional" ? " · LLM optional" : ""}
-              </span>
+              <strong>{agent.name}</strong>
+              <p className="muted">{agent.responsibility}</p>
+              <ul className="agent-functions" aria-label={`${agent.name} jobs`}>
+                {agent.functions.map((job) => (
+                  <li key={job.name}>
+                    <span>{job.name}</span>
+                    <span className={`status-pill ${job.mode === "llm" ? "online" : ""}`}>{modeLabel[job.mode]}</span>
+                  </li>
+                ))}
+              </ul>
             </li>
           ))}
         </ul>

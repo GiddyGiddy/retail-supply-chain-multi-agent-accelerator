@@ -32,12 +32,50 @@ InventarMind is deployed to Azure (resource group `rg-inventarmind`, Sweden Cent
 
 ### Agents
 
-| Node | LLM? | Role |
+The system is described as seven agents. This is a logical grouping: their jobs
+live in separate modules and three LangGraph graphs (replenishment, exception
+trade-offs and supplier negotiation). The dashboard's **Agent operations** panel
+shows whether each job uses the model, runs on code alone or is off.
+
+```mermaid
+flowchart TD
+    BC["Business Central"]
+    IN["Manifests and outside sources"]
+    EXT["External Context & Risk"]
+    DQ["Data Quality"]
+    SUP["Supervisor / Orchestrator"]
+    DEM["Demand & Inventory"]
+    SRC["Allocation & Sourcing"]
+    PRO["Procurement & Vendor"]
+    YOU{"You approve"}
+    MEM["Policy Memory"]
+
+    IN --> EXT
+    IN --> DQ
+    BC --> DQ
+    BC --> SUP
+    EXT --> SUP
+    DQ --> SUP
+    SUP <--> DEM
+    SUP <--> SRC
+    SUP <--> PRO
+    SUP --> YOU
+    PRO --> YOU
+    YOU -->|"draft orders"| BC
+    YOU --> MEM
+    MEM -. "lessons" .-> SUP
+    MEM -. "lessons" .-> SRC
+```
+
+| Agent | Jobs | What the model (`gpt-6-luna`) does |
 | --- | --- | --- |
-| Orchestrator | Optional (`gpt-6-luna`) | Decomposes the objective, routes tasks, retries twice then escalates to a human; ranks [exception trade-offs](#exception--trade-off-strategist) |
-| Demand & Inventory | No | Deterministic deficit = max(0, reorder point - (on hand + incoming due within lead time)); reorder point = safety stock + the larger of forecast lead-time demand and open orders |
-| Allocation & Sourcing | Optional | Deterministic transfer/vendor ranking; the LLM can only lower supplier reliability |
-| Procurement & Vendor | Optional | Builds a draft proposal and an unsent vendor email; Python verifies optional LLM mapping. As the [negotiation agent](#supplier-negotiation) it reads supplier replies and prepares counter-offers |
+| Supervisor / Orchestrator | Plans and routes the replenishment graph in a fixed order, retries twice then escalates to a person; [exception strategist](#exception--trade-off-strategist); [decision cards](#decision-cards) | Ranks exception options; writes the plan on the demo run only |
+| Demand & Inventory | Deficit = max(0, reorder point - (on hand + incoming due within lead time)), where the reorder point is the larger of the item's own, or safety stock + max(forecast lead-time demand, open orders); [delay impact](#shipment-delay-impact); demand spike detection | Nothing |
+| Allocation & Sourcing | Transfer and vendor ranking by cost, lead time and reliability; [transfer advice](#transfer-advice-between-locations) | Rates supplier risk, which can only lower reliability |
+| Procurement & Vendor | Draft order and unsent vendor email; [vendor confirmation check](#vendor-confirmation-check); [supplier negotiation](#supplier-negotiation) | Reads replies and recommends a counter-offer; maps the order on the demo run only, checked by code |
+| External Context & Risk | [Weather, trends and shipment tracking](#external-context-advisory); report summaries. Advisory only | Summarizes approved reports |
+| Data Quality | Packing list reading and [manifest verification](#shipment-manifests-allocation-claims); [data hygiene watchdog](#data-hygiene-watchdog) | Reads packing lists; picks among hygiene fixes |
+| Policy Memory | [Lessons from rejections and edits](#root-cause-and-policy-memory) | Suggests root causes and lessons from rejection notes |
 
 Proposals wait in the approval queue; nothing is written to the ERP without human approval.
 
