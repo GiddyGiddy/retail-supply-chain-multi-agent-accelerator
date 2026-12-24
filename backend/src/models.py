@@ -86,6 +86,42 @@ class ExceptionCase(Base):
     approval_id: Mapped[str | None] = mapped_column(ForeignKey("approvals.id"), nullable=True)
 
 
+class NegotiationCase(Base):
+    """A supplier's emailed reply about a draft order, the counter-offers for it and what was done."""
+
+    __tablename__ = "negotiation_cases"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    approval_id: Mapped[str] = mapped_column(ForeignKey("approvals.id"), nullable=False, index=True)
+    message_id: Mapped[str] = mapped_column(String(500), nullable=False, unique=True)
+    # Replies about the same order are numbered; a newer one replaces the older options.
+    round: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    # received, analyzing, awaiting_approval, needs_review, executing, executed, dismissed, superseded
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="received", index=True)
+    po_number: Mapped[str] = mapped_column(String(40), nullable=False)
+    sender: Mapped[str] = mapped_column(String(320), nullable=False)
+    vendor_email: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    subject: Mapped[str] = mapped_column(String(300), nullable=False)
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    # Removed once the case is closed.
+    body: Mapped[str | None] = mapped_column(Text, nullable=True)
+    baseline: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    offer: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    simulation: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    options: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    recommendation: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    version: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    executed_option: Mapped[str | None] = mapped_column(String(1), nullable=True)
+    executed_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    executed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    execution: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+
+
 class PolicyObservation(Base):
     """One approver action on a proposal: a rejection, or what became of its draft in Business Central."""
 

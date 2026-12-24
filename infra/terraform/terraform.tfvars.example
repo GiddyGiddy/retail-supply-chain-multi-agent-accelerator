@@ -46,6 +46,9 @@ postgres_admin_username = "supplyadmin"
 # exception_strategy_enabled = false
 # Lessons from rejected proposals and from drafts edited in Business Central.
 # policy_memory_enabled = false
+# Read supplier replies from a purchasing mailbox and draft counter-offers.
+# negotiation_mail = { mailbox = "purchasing@example.com", tenant_id = "<tenant>", client_id = "<app>", secret_name = "graph-client-secret" }
+# negotiation_send_enabled = false
 # Draft manifest rows from a supplier's packing list (document text goes to the model service).
 # packing_list_extraction_enabled = false
 # Stock by location for transfer advice (publish the AL extension 1.1 first).

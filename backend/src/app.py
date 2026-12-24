@@ -35,6 +35,11 @@ from src.decision_cards import decide, decision_card_loop, list_cards, refresh a
 from src.database import Base, SessionLocal, engine, get_db
 from src.delay_impact import DelayImpactReport, delay_impacts
 from src.event_bus import event_bus
+from src.integrations.graph_mail import GraphMailClient, MailConfig, MailError
+from src.negotiation import (
+    cases as negotiation_cases, dismiss as dismiss_negotiation, enabled as negotiation_enabled,
+    execute as execute_negotiation, negotiation_loop, send_enabled as negotiation_send_enabled,
+)
 from src.exception_strategy import (
     decide as decide_exception, detect_delays, detect_demand_spikes, enabled as exception_strategy_enabled,
     exception_loop, list_cases, record_confirmation,
@@ -51,6 +56,7 @@ from src.manifests import (
 from src.models import (
     Approval, BusinessCentralOrderSnapshot, ExternalContextReport, PurchaseOrderDispatch, ReplenishmentRun,
     ShipmentManifestLine as ManifestLine, VendorConfirmationCheck, DecisionCard, ExceptionCase, PolicyLesson,
+    NegotiationCase,
 )
 from src.open_proposals import find_open_proposal, lock_item_location
 from src.planning import PlanningError, load_planning, planning_path
@@ -71,13 +77,14 @@ from src.sandbox_target import (
     EXPECTED_COMPANY_ID, EXPECTED_ENVIRONMENT, SandboxVerificationError, SandboxVerifierCredentials,
     matches_sandbox_target, verify_sandbox_target,
 )
-from agents.tools.business_central import BusinessCentralConfig
+from agents.tools.business_central import BusinessCentralClient, BusinessCentralConfig
 from src.schemas import (
     AgentInfo, AgentRunRequest, AgentRunResponse, ApprovalDecision, ApprovalResponse, ApprovedExternalReport,
     PurchaseOrderDispatchResponse, PurchaseOrderReconciliationRequest, PurchaseOrderDraftRecoveryRequest,
     VendorConfirmationRequest, VendorConfirmationResponse, PackingListDraft, PackingListRequest,
     DecisionCardResponse, DecisionRequest, ExceptionCaseResponse, ExceptionDecisionRequest,
-    PolicyLessonResponse, PolicyLessonStatus, PolicyMemoryResponse,
+    PolicyLessonResponse, PolicyLessonStatus, PolicyMemoryResponse, NegotiationExecuteRequest, NegotiationList,
+    NegotiationResponse,
 )
 from src.packing_list import draft_manifest, pdf_text
 from src.vendor_confirmation import compare, material_changes
@@ -158,7 +165,10 @@ async def lifespan(_: FastAPI):
         asyncio.create_task(carrier_eta_loop(SessionLocal)),
         asyncio.create_task(decision_card_loop(SessionLocal)),
         asyncio.create_task(exception_loop(SessionLocal, _sync_snapshot)),
-        asyncio.create_task(policy_loop(SessionLocal, _policy_reader)),
+        asyncio.create_task(policy_loop(SessionLocal, _verified_reader)),
+        asyncio.create_task(negotiation_loop(
+            SessionLocal, open_reader=_verified_reader, open_mail=_mail_client, refresh=_sync_snapshot,
+        )),
     ]
     try:
         yield
@@ -727,7 +737,7 @@ def dispatch_approval(
     if policy_memory_enabled() and dispatch.status == "created":
         # Capture the draft as Business Central created it, before anyone edits it.
         try:
-            with _policy_reader() as client:
+            with _verified_reader() as client:
                 watch_drafts(db, client.read_purchase_order, only=approval_id)
         except Exception as error:
             # The order was sent; a failure here must not look like an uncertain dispatch.
@@ -738,8 +748,8 @@ def dispatch_approval(
 
 
 @contextmanager
-def _policy_reader():
-    """A verified read-only Business Central client for following draft orders."""
+def _verified_reader():
+    """A read-only Business Central client, once the target is verified to be the sandbox."""
     config = BusinessCentralReadConfig.from_env()
     config.validate()
     verify_sandbox_target(
@@ -751,6 +761,64 @@ def _policy_reader():
     )
     with BusinessCentralReadClient(config) as client:
         yield client
+
+
+def _mail_client() -> GraphMailClient:
+    return GraphMailClient(MailConfig.from_env())
+
+
+def _draft_writer() -> BusinessCentralClient:
+    """Changing a draft needs every sandbox sending switch, like sending one."""
+    if not settings.auth_enabled:
+        raise HTTPException(status_code=503, detail="Changing a draft order requires authentication")
+    if not live_sandbox_dispatch_enabled():
+        raise HTTPException(status_code=503, detail="Changing sandbox draft orders is disabled")
+    try:
+        config = BusinessCentralConfig.from_env()
+        config.validate()
+        verify_sandbox_target(config, SandboxVerifierCredentials.from_env())
+    except (NotImplementedError, SandboxVerificationError) as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    return BusinessCentralClient(config)
+
+
+@app.get("/api/negotiations", response_model=NegotiationList)
+def list_negotiations(
+    _: Annotated[CurrentUser, Depends(require_approval_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> dict:
+    return {
+        "enabled": negotiation_enabled(), "send_enabled": negotiation_send_enabled(),
+        "cases": negotiation_cases(db),
+    }
+
+
+@app.post("/api/negotiations/{case_id}/execute", response_model=NegotiationResponse)
+def execute_negotiation_option(
+    case_id: str,
+    request: NegotiationExecuteRequest,
+    user: Annotated[CurrentUser, Depends(require_approval_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> NegotiationCase:
+    """Apply the chosen counter to the draft order, then send it if sending is enabled."""
+    if negotiation_send_enabled():
+        try:
+            MailConfig.from_env().validate()
+        except MailError as error:
+            raise HTTPException(status_code=503, detail=str(error)) from error
+    return execute_negotiation(
+        db, case_id, request.option, request.version, request.email_body, user.subject,
+        open_writer=_draft_writer, open_mail=_mail_client,
+    )
+
+
+@app.post("/api/negotiations/{case_id}/dismiss", response_model=NegotiationResponse)
+def dismiss_negotiation_case(
+    case_id: str,
+    user: Annotated[CurrentUser, Depends(require_approval_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> NegotiationCase:
+    return dismiss_negotiation(db, case_id, user.subject)
 
 
 @app.get("/api/policy-lessons", response_model=PolicyMemoryResponse)

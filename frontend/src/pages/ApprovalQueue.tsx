@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { AccountInfo } from "@azure/msal-browser";
 import { apiRequest } from "../api";
 import { ApprovalTable } from "../components/ApprovalTable";
+import { NegotiationDesk } from "../components/NegotiationDesk";
 import { VendorConfirmation } from "../components/VendorConfirmation";
 import { useApprovals } from "../hooks/useApprovals";
 import type { Approval, DispatchTarget, PurchaseOrderDispatch } from "../types";
@@ -221,6 +222,7 @@ export function ApprovalQueue({ account }: ApprovalQueueProps) {
         </div>
         <button className="button button-muted" disabled={busyId !== null} onClick={() => void refresh()}>Refresh</button>
       </div>
+      <NegotiationDesk account={account} />
       <section className="card">
         <div className="section-heading">
           <h2>Replenishment proposals <span className="count">{approvals.filter((item) => item.status === "pending").length}</span></h2>
