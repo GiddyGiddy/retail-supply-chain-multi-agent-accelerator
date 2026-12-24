@@ -22,6 +22,14 @@ def llm_configured() -> bool:
     return bool(os.getenv("AZURE_OPENAI_ENDPOINT") or os.getenv("OPENAI_API_KEY"))
 
 
+# Model features that are on unless their variable is set to something other than "true".
+ON_BY_DEFAULT = frozenset({"SUPPLIER_RISK_ENABLED", "SUPPLY_ADVICE_ENABLED", "EXTERNAL_CONTEXT_LLM_ENABLED"})
+
+
+def feature_on(flag: str) -> bool:
+    return os.getenv(flag, "true" if flag in ON_BY_DEFAULT else "").strip().lower() == "true"
+
+
 @lru_cache(maxsize=1)
 def _entra_token() -> Callable[[], str]:
     from azure.core.exceptions import ClientAuthenticationError

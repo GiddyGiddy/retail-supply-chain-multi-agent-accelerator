@@ -3,10 +3,9 @@
 Each id is a node of the graph in workflow.py; the jobs' code lives in their own modules.
 """
 
-import os
 from typing import NamedTuple
 
-from agents.llm import llm_configured
+from agents.llm import feature_on, llm_configured
 
 
 class Job(NamedTuple):
@@ -57,6 +56,8 @@ AGENT_CATALOG: tuple[AgentProfile, ...] = (
         (
             Job("Vendor and transfer ranking"),
             Job("Supplier risk rating", model=True),
+            Job("Delivery risk from reports", model=True, needs_model=True, flags=("SUPPLIER_RISK_ENABLED",)),
+            Job("Advice on supply choices", model=True, needs_model=True, flags=("SUPPLY_ADVICE_ENABLED",)),
             Job("Transfer advice between locations", flags=("BC_LOCATION_PLANNING_ENABLED",)),
         ),
     ),
@@ -95,7 +96,7 @@ AGENT_CATALOG: tuple[AgentProfile, ...] = (
 
 
 def _mode(job: Job, llm: bool) -> str:
-    switched_off = any(os.getenv(flag, "").strip().lower() != "true" for flag in job.flags)
+    switched_off = not all(feature_on(flag) for flag in job.flags)
     if switched_off or (job.needs_model and not llm):
         return "off"
     if not job.model:

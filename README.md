@@ -83,7 +83,7 @@ flowchart TD
 | --- | --- | --- |
 | Supervisor / Orchestrator | Plans and routes the replenishment graph in a fixed order, retries twice then escalates to a person; [exception strategist](#exception--trade-off-strategist); [decision cards](#decision-cards) | Ranks exception options; writes the plan on the demo run only |
 | Demand & Inventory | [Demand order check](#demand-order-check); [sales forecast and stock projection](#sales-forecast-and-stock-projection); [forecast increases from evidence](#forecast-increases-from-evidence); deficit = max(0, reorder point - (on hand + incoming due within lead time)), where the reorder point is the larger of the item's own, or safety stock + max(forecast lead-time demand, open orders); [delay impact](#shipment-delay-impact); demand spike detection; [order priority](#order-priority); [stockout brief](#stockout-brief) | Classifies unusual sales orders, proposes forecast increases from quoted evidence, marks which orders to protect and rewords the brief |
-| Allocation & Sourcing | Transfer and vendor ranking by needed date, cost, lead time and reliability; [transfer advice](#transfer-advice-between-locations) | Rates supplier risk, which can only lower reliability |
+| Allocation & Sourcing | Transfer and vendor ranking by needed date, cost, lead time and reliability; [transfer advice](#transfer-advice-between-locations); split orders | Rates supplier risk, adds quoted delivery risk and recommends between costed choices |
 | Procurement & Vendor | Draft order and unsent vendor email; [vendor confirmation check](#vendor-confirmation-check); [supplier negotiation](#supplier-negotiation) | Reads replies and recommends a counter-offer; maps the order on the demo run only, checked by code |
 | External Context & Risk | [Weather, trends and shipment tracking](#external-context-advisory); report summaries. Advisory, except for forecast increases a person includes | Summarizes approved reports |
 | Data Quality | Packing list reading and [manifest verification](#shipment-manifests-allocation-claims); [data hygiene watchdog](#data-hygiene-watchdog) | Reads packing lists; picks among hygiene fixes |
@@ -543,6 +543,8 @@ strategist. For a delay with two or more open sales orders, a model
 **normal** or **can wait** and says why. Code then serves protected orders first
 and those that can wait last, so options A to C show who is really affected. The
 total shortage stays the same, and the model cannot change a quantity or date.
+Spare stock at other locations also covers protected orders everywhere before
+the rest.
 The exception card lists the marked orders. Without a model, or if it fails, the
 latest-due order waits.
 
@@ -627,8 +629,35 @@ item:
 With `DEMAND_FORECAST_ENABLED=true` the [stock projection](#sales-forecast-and-stock-projection)
 also says when stock runs out without a new order. Vendors that would arrive by
 then are ranked first, followed by the least late; late ones are kept, never
-dropped. The proposal lists each choice with its cost, arrival date and days too
-late.
+dropped. The proposal lists each choice with its cost, arrival date, days too
+late, units beyond the deficit, and the open sales orders that would ship late
+with their value (order prices in your company currency).
+
+**When being on time costs far more.** If the cheapest on-time choice costs more
+than twice a late one, the late one is proposed and you must choose before
+approving:
+
+- **Cheaper but late**;
+- **In time**;
+- **Split**, offered when it saves money: only the units that would otherwise
+  ship late come from the fast vendor and the rest from the cheap one. Approving
+  it approves the first order and adds a second proposal for the rest, which you
+  approve separately. Later runs do not replace that second proposal.
+
+A model (`SOURCING_ADVICE_MODEL`, default `gpt-6-luna`) recommends one of the
+choices and says why, from their costs and late orders. It cannot change a
+figure. It is on by default; set `SUPPLY_ADVICE_ENABLED=false` (in Azure,
+`supply_advice_enabled`) to switch it off.
+
+**Delivery risk from reports.** On by default (`SUPPLIER_RISK_ENABLED`, in Azure
+`supplier_risk_enabled`). Add a report on the dashboard and tag it with vendor
+numbers; this uses [report summaries](#external-context-advisory).
+A model picks low, medium or high for each tagged vendor and quotes the report.
+Code checks the quote and the tag, adds 2, 5 or 10 days to that vendor's arrival
+and lowers its reliability by 0.1, 0.2 or 0.3 (at most 0.3 together with lessons).
+A report tagged with a shipping mode does not affect a vendor entry set to a
+different one. Decision cards and
+exception options do not use these figures yet.
 
 An item is skipped, with a reason, if it is blocked or missing, uses a unit other
 than the base unit, or has an open purchase line without an expected receipt
@@ -754,7 +783,7 @@ Upload a report with its item numbers, for example in the API's `/docs`:
 }
 ```
 
-Reports need `EXTERNAL_CONTEXT_LLM_ENABLED=true` to be accepted, and only their
+Reports are accepted unless `EXTERNAL_CONTEXT_LLM_ENABLED=false`, and only their
 quoted sentences count as evidence. Weather and trend evidence need
 [external context](#external-context-advisory) with OpenWeather and Apify keys.
 
@@ -886,11 +915,15 @@ implemented. The standard API does not expose a verified outstanding-quantity
 field; the reader saves none, and delay impact derives ordered minus received.
 
 To summarize an unstructured report, an approver must first sanitize it and
-explicitly authorize sending it to the configured [model service](#models). Set
-`EXTERNAL_CONTEXT_LLM_ENABLED=true`, then submit
-`POST /api/external-context/reports` with `source`, timezone-aware
+explicitly authorize sending it to the configured [model service](#models). Report
+summaries are on by default (`EXTERNAL_CONTEXT_LLM_ENABLED`, in Azure
+`external_context_llm_enabled`). Use **Add a report** on the dashboard or
+submit `POST /api/external-context/reports` with `source`, timezone-aware
 `observed_at` and `expires_at`, `text`, and
-`approved_and_sanitized: true`. Optional `EXTERNAL_CONTEXT_LLM_MODEL` defaults
+`approved_and_sanitized: true`. Optional `item_numbers` allow
+[forecast increases](#forecast-increases-from-evidence), and `vendor_numbers` (with
+`shipping_mode`) [delivery risk](#replenishment-from-business-central). Optional
+`EXTERNAL_CONTEXT_LLM_MODEL` defaults
 to `gpt-6-luna`. The API does not sanitize text or independently verify
 approval: the approver is responsible for both. It stores the model result,
 including evidence excerpts, but not the full report. Summaries and extracted

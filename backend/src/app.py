@@ -23,6 +23,7 @@ from agents.data_quality.packing_list import extraction_enabled, read_packing_li
 from agents.data_quality.resolvers import ShipmentResolver
 from agents.external_context.summarizer import summarize_approved_report
 from agents.procurement_vendor.vendor_confirmation import confirmation_enabled, extract_confirmation
+from src.allocation_sourcing.supply_options import split_orders
 from src.data_quality.allocation_validation import latest_snapshot, validate_allocations
 from src.auth import CurrentUser, get_current_user, require_approval_user
 from src.bc_webhooks import (
@@ -659,7 +660,10 @@ def summarize_external_report(
         observed_at=report.observed_at,
         expires_at=report.expires_at,
         approved_by=user.subject,
-        result={**result.model_dump(), "item_numbers": report.item_numbers, "location_code": report.location_code},
+        result={
+            **result.model_dump(), "item_numbers": report.item_numbers, "location_code": report.location_code,
+            "vendor_numbers": report.vendor_numbers, "shipping_mode": report.shipping_mode,
+        },
     )
     db.add(saved)
     db.commit()
@@ -736,6 +740,27 @@ def _chosen_quantity(payload: dict[str, Any], choice: str | None) -> dict[str, A
     return {**check["adjusted"], "demand_check": record}
 
 
+def _chosen_supply(payload: dict[str, Any], choice: str | None) -> dict[str, Any] | None:
+    """The payload to approve once a person has chosen between a cheaper late and an on-time order."""
+    guard = (payload.get("sourcing_analysis") or {}).get("cost_guard")
+    alternative = payload.get("supply_alternative")
+    if not guard or not alternative:
+        if choice:
+            raise HTTPException(status_code=422, detail="This proposal has no supply choice")
+        return None
+    if choice is None:
+        raise HTTPException(status_code=422, detail="Arriving in time costs far more: choose which order to approve")
+    if choice == "split" and not guard.get("split"):
+        raise HTTPException(status_code=422, detail="No split order is offered for this proposal")
+    chosen = dict(payload)
+    if choice == "on_time":
+        kept = {key: payload[key] for key in ("demand_check", "scenario", "brief", "replaces_approval_id") if key in payload}
+        chosen = {**alternative, **kept}
+    chosen.pop("supply_alternative", None)
+    chosen["sourcing_analysis"] = {**chosen["sourcing_analysis"], "cost_guard": {**guard, "chosen": choice}}
+    return chosen
+
+
 @app.post("/api/approvals/{approval_id}/decision", response_model=ApprovalResponse)
 async def decide_approval(
     approval_id: str,
@@ -748,10 +773,11 @@ async def decide_approval(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Approval not found")
     if approval.status != "pending":
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Approval was already decided")
-    chosen = (
-        _approved_payload(approval.payload, decision.quantity_choice, decision.include_forecast_increase)
-        if decision.decision == "approved" else None
-    )
+    chosen = None
+    if decision.decision == "approved":
+        chosen = _approved_payload(approval.payload, decision.quantity_choice, decision.include_forecast_increase)
+        # The supply choice belongs to whichever quantity was chosen.
+        chosen = _chosen_supply(chosen or approval.payload, decision.supply_choice) or chosen
 
     updated = db.execute(
         update(Approval)
@@ -764,6 +790,9 @@ async def decide_approval(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Approval was already decided")
 
     if chosen is not None:
+        if decision.supply_choice == "split":
+            chosen, rest = split_orders(approval.id, chosen)
+            db.add(rest)
         approval.payload = chosen
     if decision.decision == "rejected":
         # Scheduled evaluation reads this so a rejection is not immediately re-proposed.

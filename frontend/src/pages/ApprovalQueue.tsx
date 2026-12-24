@@ -5,7 +5,7 @@ import { ApprovalTable } from "../components/ApprovalTable";
 import { NegotiationDesk } from "../components/NegotiationDesk";
 import { VendorConfirmation } from "../components/VendorConfirmation";
 import { useApprovals } from "../hooks/useApprovals";
-import type { Approval, DispatchTarget, PurchaseOrderDispatch, QuantityChoice } from "../types";
+import type { Approval, DispatchTarget, PurchaseOrderDispatch, QuantityChoice, SupplyChoice } from "../types";
 
 const attemptedKey = "inventarmind-sandbox-dispatch-attempts";
 
@@ -64,6 +64,7 @@ export function ApprovalQueue({ account }: ApprovalQueueProps) {
 
   async function decide(
     id: string, decision: "approved" | "rejected", quantity?: QuantityChoice, includeIncrease?: boolean,
+    supply?: SupplyChoice,
   ) {
     let notes: string | null = "";
     if (decision === "rejected" && target?.policy_memory) {
@@ -81,6 +82,7 @@ export function ApprovalQueue({ account }: ApprovalQueueProps) {
         body: JSON.stringify({
           decision, ...(notes.trim() && { notes: notes.trim() }), ...(quantity && { quantity_choice: quantity }),
           ...(includeIncrease && decision === "approved" && { include_forecast_increase: true }),
+          ...(supply && decision === "approved" && { supply_choice: supply }),
         }),
       });
       setNotice(`Proposal ${decision}.`);
@@ -241,8 +243,8 @@ export function ApprovalQueue({ account }: ApprovalQueueProps) {
             confirmationPanel={target?.vendor_confirmation
               ? (approval) => <VendorConfirmation approval={approval} account={account} onChecked={refresh} />
               : undefined}
-            onDecision={(approval, decision, quantity, includeIncrease) =>
-              void decide(approval.id, decision, quantity, includeIncrease)}
+            onDecision={(approval, decision, quantity, includeIncrease, supply) =>
+              void decide(approval.id, decision, quantity, includeIncrease, supply)}
             onDispatch={(approval) => void dispatch(approval)}
             onReconcile={(approval) => void reconcile(approval)}
             onRecover={(approval) => void recover(approval)} />

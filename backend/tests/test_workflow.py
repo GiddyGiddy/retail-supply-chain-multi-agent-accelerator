@@ -260,7 +260,7 @@ def test_an_option_over_capacity_is_left_out_and_the_shipping_mode_is_passed_on(
         "vendor_options": [
             _vendor("SMALL", unit_cost=1.0, lead_time_days=2, max_order_quantity=50),
             _vendor("V1", unit_cost=2.0, lead_time_days=30, shipping_mode="sea"),
-            _vendor("V1", unit_cost=2.0, delivery_cost=400.0, lead_time_days=5, shipping_mode="air"),
+            _vendor("V1", unit_cost=2.0, delivery_cost=100.0, lead_time_days=5, shipping_mode="air"),
         ],
     }
     result = allocate_sourcing(state)

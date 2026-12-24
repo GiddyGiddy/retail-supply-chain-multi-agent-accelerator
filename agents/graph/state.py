@@ -35,6 +35,10 @@ class SupplyChainState(TypedDict, total=False):
     # The day stock runs out without a new order, and the day the order would be placed.
     needed_by: str
     as_of: str
+    # Do not replace a far costlier on-time choice with a cheaper late one.
+    accept_premium: bool
+    # Checked, evidence-backed delivery risks of the item's vendors.
+    supplier_risk: list[dict[str, Any]]
     sourcing_weights: dict[str, float]
     sourcing_strategy: str
     selected_vendor_id: str

@@ -19,6 +19,35 @@ TODAY = datetime.now(timezone.utc).date()
 AFTERSHIP = "0b02015fc7fd4f3c8d5490cece4d124d"
 
 
+def test_spare_stock_covers_protected_orders_at_every_location_first():
+    ids = {"EARLY": UUID(int=1), "LATE": UUID(int=2)}
+    snapshot = LocationSnapshot.model_construct(
+        codes={str(value): code for code, value in ids.items()},
+        stock=[LocationStockView.model_construct(
+            item_number="X", location_code="DONOR", in_transit=False, quantity=Decimal(10),
+        )],
+        transfers=[], safety=[], routes=[],
+    )
+    sales = [
+        SalesLineView.model_construct(
+            order_number=number, sequence=1, location_id=ids[code], quantity=Decimal(quantity),
+            shipped_quantity=Decimal(0), shipment_date=date.fromisoformat(_day(due)),
+        )
+        for number, code, quantity, due in (("SO-WAIT", "EARLY", 8, 5), ("SO-KEY", "LATE", 7, 9))
+    ]
+
+    def offered(priority):
+        found, _ = advise(
+            "X", snapshot, [], set(), sales, lambda lines: ([], []), safety_default=Decimal(0),
+            today=TODAY, targets=set(ids), all_short=True, priority=priority,
+        )
+        return {s.location_code: (str(sum(t.quantity for t in s.suggestions)), str(s.uncovered_quantity))
+                for s in found}
+
+    assert offered(None) == {"EARLY": ("8", "0"), "LATE": ("2", "5")}
+    assert offered({"SO-KEY": "protect", "SO-WAIT": "can_wait"}) == {"EARLY": ("3", "5"), "LATE": ("7", "0")}
+
+
 def test_two_short_locations_are_never_offered_the_same_spare_units():
     near, far = UUID(int=1), UUID(int=2)
     snapshot = LocationSnapshot.model_construct(

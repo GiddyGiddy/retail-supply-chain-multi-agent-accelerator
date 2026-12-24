@@ -21,9 +21,11 @@ from agents.demand_inventory.node import assess_inventory
 from agents.graph.state import SupplyChainState
 from agents.graph.workflow import run_supply_chain_workflow
 from src import model_answers
+from src.allocation_sourcing import supplier_risk, supply_options
 from src.data_quality.allocation_validation import latest_snapshot, max_age
 from src.demand_inventory import demand_scenario, demand_triage, stockout_brief
 from src.demand_inventory.delay_impact import ItemImpact, delay_impacts
+from src.demand_inventory.order_priority import saved_priority
 from src.orchestrator.exception_options import OptionDataError, expected_receipts, order_position
 from src.demand_inventory.forecast import enabled as forecast_enabled, weekly_demand
 from src.integrations.business_central_reader import OpenPurchaseOrders
@@ -165,6 +167,23 @@ def _project(
     )
 
 
+def _open_orders(
+    db: Session, item: PlanningItem, snapshot: OpenPurchaseOrders, impact: ItemImpact | None, today: date,
+    excluded: set[str],
+) -> supply_options.Orders | None:
+    """The sales orders a supply choice is judged against, with late receipts on their later dates."""
+    try:
+        position = order_position(item.sku, snapshot, item, today)
+    except OptionDataError:
+        return None
+    priority = saved_priority(db, snapshot, item.sku)
+    return supply_options.Orders(
+        position.on_hand, expected_receipts(position, impact, today),
+        [line for line in position.demand if line.order_number not in excluded], position.sales,
+        {number: entry["priority"] for number, entry in priority.items()}, item.currency, today,
+    )
+
+
 def _offer_signature(payload: dict[str, Any]) -> str | None:
     """Identifies the flagged orders and scenario quantities offered for a person to choose."""
     parts = [(payload.get(name) or {}).get("signature") for name in ("demand_check", "scenario")]
@@ -175,6 +194,9 @@ def _supersede(db: Session, existing: Approval, quantity: int, *, changed: bool 
     """Withdraw a pending replenishment proposal that is now too small or outdated. Returns its quantity."""
     previous = existing.payload.get("reorder_quantity")
     if existing.status != "pending" or not existing.payload.get("planning_snapshot_id"):
+        return None
+    # Half of a split order: replacing it with the whole shortage would order the other half twice.
+    if existing.payload.get("split_of"):
         return None
     if quantity <= previous and not changed:
         return None
@@ -258,7 +280,7 @@ def _propose(db: Session, sku: str, proposal: SupplyChainState, snapshot_fetched
                 f"The draft PO for {previous} units no longer covers demand: {quantity} more are needed. "
                 "No second proposal is made while it is open."
             )
-        elif quantity > previous:
+        elif quantity > previous + existing.payload.get("split_first_quantity", 0):
             message = (
                 f"The open proposal for {previous} units ({existing.status}) is too small: {quantity} are needed. "
                 "No second proposal is made while it is open."
@@ -340,6 +362,9 @@ def evaluate(
             results.append(ItemResult(sku=item.sku, outcome="skipped", message=str(reason), source=source))
             continue
         lessons = relevant_lessons(db, item.sku, [vendor.vendor_id for vendor in item.vendors])
+        risks = supplier_risk.findings_for(
+            db, item.sku, {vendor.vendor_id for vendor in item.vendors}, context or {}, now.date(),
+        ) if supplier_risk.enabled() else []
 
         def prepared(
             inputs: SupplyChainState, excluded: set[str] = frozenset(), one_off: set[str] = frozenset(),
@@ -352,14 +377,29 @@ def evaluate(
             if projection and projection["stockout_from"]:
                 # Known before sourcing, so vendors that arrive in time rank first.
                 inputs = {**inputs, "needed_by": projection["stockout_from"], "as_of": now.date().isoformat()}
-            proposal = run_supply_chain_workflow(COMMAND, external_context=context, inputs=inputs, lessons=lessons)
-            proposal.update(planning_snapshot_id=saved.id, planning_source=source)
-            if history := proposal.get("demand_forecast"):
-                proposal["summary"] += (
-                    f" Demand forecast: {history['weekly']} a week from {history['weeks']} weeks of sales history."
+            if risks:
+                inputs = {**inputs, "supplier_risk": risks}
+            orders = _open_orders(db, item, snapshot, impacts.get(item.sku), now.date(), excluded)
+
+            def sourced(sourcing_inputs: SupplyChainState) -> SupplyChainState:
+                proposal = run_supply_chain_workflow(
+                    COMMAND, external_context=context, inputs=sourcing_inputs, lessons=lessons,
                 )
-            if projection:
-                proposal["projection"] = projection
+                proposal.update(planning_snapshot_id=saved.id, planning_source=source)
+                if history := proposal.get("demand_forecast"):
+                    proposal["summary"] += (
+                        f" Demand forecast: {history['weekly']} a week from {history['weeks']} weeks of sales history."
+                    )
+                if projection:
+                    proposal["projection"] = projection
+                if orders:
+                    supply_options.annotate(proposal, item, orders)
+                return proposal
+
+            proposal = sourced(inputs)
+            if (proposal.get("sourcing_analysis") or {}).get("cost_guard"):
+                proposal["supply_alternative"] = sourced({**inputs, "accept_premium": True})
+                supply_options.add_advice(db, proposal, lessons)
             return proposal
 
         proposal = prepared(facts)

@@ -13,7 +13,10 @@ from uuid import UUID
 from pydantic import BaseModel, PlainSerializer
 
 from src.integrations.business_central_reader import LocationSnapshot, PurchaseOrderLineView, SalesLineView
-from src.netting import ZERO, Demand, dated, shortfalls
+from src.netting import ZERO, Demand, allocate, dated, shortfalls
+
+# Lower is served first; an order without a priority ranks as normal.
+PRIORITY_RANK = {"protect": 0, "can_wait": 2}
 
 Quantity = Annotated[Decimal, PlainSerializer(lambda value: f"{value.normalize():f}", return_type=str)]
 Supply = list[tuple[date, Decimal]]
@@ -41,13 +44,18 @@ def advise(
     item: str, locations: LocationSnapshot, po_lines: PoLines, late: set[tuple[str, int | None]],
     sales: list[SalesLineView], supply_for: Callable[[PoLines], tuple[Supply, Supply]], *,
     safety_default: Decimal, today: date, targets: set[str] | None = None, all_short: bool = False,
+    priority: dict[str, str] | None = None,
 ) -> tuple[list[LocalShortage], list[str]]:
     """late holds (PO number, line number) of delayed lines; supply_for returns planned and delayed receipts.
 
     targets replaces the destinations of the late lines; all_short counts every shortfall,
-    not only the part the delayed receipts add.
+    not only the part the delayed receipts add. priority maps order numbers to protect or can_wait;
+    spare stock covers protected orders at every location before the others.
     """
     warnings: set[str] = set()
+
+    def rank(line: Demand) -> int:
+        return PRIORITY_RANK.get((priority or {}).get(line.order_number), 1)
 
     def code_of(location_id: UUID | None) -> str | None:
         if location_id is None or not location_id.int:
@@ -78,6 +86,8 @@ def advise(
         code_of(line.location_id) for number, line in po_lines if (number, line.sequence) in late
     }
     needs: list[tuple[date, str, Decimal]] = []
+    # Short units of each location by priority rank, the ones that should be covered first.
+    wanted: dict[str, list[Decimal]] = {}
     # A transfer order needs a location at both ends, so "" is neither a target nor a source.
     for target in sorted(code for code in destinations if code):
         planned, delayed = supply_for([pair for pair in po_lines if code_of(pair[1].location_id) == target])
@@ -113,7 +123,17 @@ def advise(
         ]
         if not extra:
             continue
-        needs.append((extra[0][0].due, target, sum((quantity for _, quantity in extra), ZERO)))
+        short = sum((quantity for _, quantity in extra), ZERO)
+        needs.append((extra[0][0].due, target, short))
+        wanted[target] = [ZERO, short, ZERO]
+        if priority:
+            # Netted with protected orders served first, the units still unmet, most important first.
+            unmet = [units for units, _ in allocate(on_hand, delayed, demand, rank)]
+            left = short
+            for level in (0, 1, 2):
+                amount = min(left, sum((u for line, u in zip(demand, unmet) if rank(line) == level), ZERO))
+                wanted[target][level], left = amount, left - amount
+            wanted[target][1] += left
 
     if needs and stock.get("", ZERO) > 0:
         warnings.add(
@@ -130,36 +150,41 @@ def advise(
         spare[source] = quantity - committed - safety(source)
 
     needs.sort()
-    remaining = {target: short for _, target, short in needs}
-    suggestions: dict[str, list[TransferSuggestion]] = {target: [] for _, target, _ in needs}
-    # Stock that arrives in time is shared out first, the location running short first ahead of the others.
-    # Only then is late stock offered, so it never takes units another location could receive in time.
+    suggestions: dict[str, dict[str, TransferSuggestion]] = {target: {} for _, target, _ in needs}
+    # Stock that arrives in time is shared out first: protected units before the rest, and within
+    # those the location running short first. Only then is late stock offered, so it never takes
+    # units another location could receive in time.
     for too_late in (False, True):
-        for first, target, _ in needs:
-            sources = []
-            for source, surplus in spare.items():
-                days = routes.get((source, target))
-                days = None if days is None or days < 0 else days
-                arrives = None if days is None else today + timedelta(days=days)
-                in_time = None if arrives is None else arrives <= first
-                if source == target or surplus <= 0 or (in_time is False) != too_late:
-                    continue
-                rank = ({True: 0, None: 1, False: 2}[in_time], days if days is not None else 0, -surplus, source)
-                sources.append((rank, source, days, arrives, in_time))
-            for _, source, days, arrives, in_time in sorted(sources):
-                if remaining[target] <= 0:
-                    break
-                quantity = min(spare[source], remaining[target])
-                remaining[target] -= quantity
-                spare[source] -= quantity
-                suggestions[target].append(TransferSuggestion(
-                    from_location=source, quantity=quantity, transit_days=days, arrives=arrives, in_time=in_time,
-                ))
+        for level in (0, 1, 2):
+            for first, target, _ in needs:
+                sources = []
+                for source, surplus in spare.items():
+                    days = routes.get((source, target))
+                    days = None if days is None or days < 0 else days
+                    arrives = None if days is None else today + timedelta(days=days)
+                    in_time = None if arrives is None else arrives <= first
+                    if source == target or surplus <= 0 or (in_time is False) != too_late:
+                        continue
+                    order = ({True: 0, None: 1, False: 2}[in_time], days if days is not None else 0, -surplus, source)
+                    sources.append((order, source, days, arrives, in_time))
+                for _, source, days, arrives, in_time in sorted(sources):
+                    if wanted[target][level] <= 0:
+                        break
+                    quantity = min(spare[source], wanted[target][level])
+                    wanted[target][level] -= quantity
+                    spare[source] -= quantity
+                    if source in suggestions[target]:
+                        suggestions[target][source].quantity += quantity
+                    else:
+                        suggestions[target][source] = TransferSuggestion(
+                            from_location=source, quantity=quantity, transit_days=days, arrives=arrives,
+                            in_time=in_time,
+                        )
 
     shortages = [
         LocalShortage(
             location_code=target, short_quantity=short, first_short_date=first,
-            suggestions=suggestions[target], uncovered_quantity=remaining[target],
+            suggestions=list(suggestions[target].values()), uncovered_quantity=sum(wanted[target], ZERO),
         )
         for first, target, short in sorted(needs, key=lambda need: need[1])
     ]

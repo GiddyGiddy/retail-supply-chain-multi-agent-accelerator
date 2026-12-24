@@ -6,7 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from agents.llm import DEFAULT_MODEL, llm_client, llm_configured
+from agents.llm import DEFAULT_MODEL, feature_on, llm_client, llm_configured
 
 
 class CandidateFact(BaseModel):
@@ -21,7 +21,7 @@ class ReportSummary(BaseModel):
 
 
 def summarize_approved_report(text: str) -> ReportSummary:
-    if os.getenv("EXTERNAL_CONTEXT_LLM_ENABLED", "").lower() != "true" or not llm_configured():
+    if not feature_on("EXTERNAL_CONTEXT_LLM_ENABLED") or not llm_configured():
         raise RuntimeError("External report summarization is not configured")
     response = llm_client().chat.completions.create(
         model=os.getenv("EXTERNAL_CONTEXT_LLM_MODEL", DEFAULT_MODEL),

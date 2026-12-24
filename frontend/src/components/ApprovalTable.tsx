@@ -1,16 +1,17 @@
 import { useState, type ReactNode } from "react";
-import type { Approval, QuantityChoice, StockoutBrief, StockProjection } from "../types";
+import type { Approval, QuantityChoice, StockoutBrief, StockProjection, SupplyChoice } from "../types";
 import { Brief } from "./Brief";
 import { ForecastEvidence, scenarioOf } from "./ForecastEvidence";
 import { demandCheckOf, OrderCheck } from "./OrderCheck";
 import { Projection } from "./Projection";
-import { SupplyChoices } from "./SupplyChoices";
+import { activePayload, costGuardOf, SupplyChoices } from "./SupplyChoices";
 
 interface ApprovalTableProps {
   approvals: Approval[];
   confirmationPanel?: (approval: Approval) => ReactNode;
   onDecision: (
     approval: Approval, decision: "approved" | "rejected", quantity?: QuantityChoice, includeIncrease?: boolean,
+    supply?: SupplyChoice,
   ) => void;
   onDispatch: (approval: Approval) => void;
   onReconcile: (approval: Approval) => void;
@@ -28,6 +29,7 @@ function lessonsOf(approval: Approval): { statement: string }[] {
 export function ApprovalTable({ approvals, confirmationPanel, onDecision, onDispatch, onReconcile, onRecover, attemptedIds, busyId, replenishmentDispatch }: ApprovalTableProps) {
   const [choices, setChoices] = useState<Record<string, QuantityChoice>>({});
   const [increases, setIncreases] = useState<Record<string, boolean>>({});
+  const [supplies, setSupplies] = useState<Record<string, SupplyChoice>>({});
 
   if (approvals.length === 0) {
     return <div className="empty-state">No proposals yet. Run the agent workflow to create one.</div>;
@@ -47,8 +49,13 @@ export function ApprovalTable({ approvals, confirmationPanel, onDecision, onDisp
           {approvals.map((approval) => {
             const check = demandCheckOf(approval);
             const scenario = scenarioOf(approval);
+            const sourced = activePayload(approval, choices[approval.id], increases[approval.id] === true);
+            const guard = costGuardOf(sourced);
+            // A split picked for one quantity may not be offered for another.
+            const supply = supplies[approval.id] === "split" && !guard?.split ? undefined : supplies[approval.id];
             const awaitingChoice = (check?.choice_required === true && !choices[approval.id])
-              || (scenario?.only_scenario === true && !increases[approval.id]);
+              || (scenario?.only_scenario === true && !increases[approval.id])
+              || (guard !== undefined && !supply);
             return (
             <tr key={approval.id}>
               <td>
@@ -67,7 +74,8 @@ export function ApprovalTable({ approvals, confirmationPanel, onDecision, onDisp
                 )}
                 <Projection projection={approval.payload.projection as StockProjection | undefined}
                   unit={String(approval.payload.unit_of_measure ?? "units")} />
-                <SupplyChoices approval={approval} />
+                <SupplyChoices approval={approval} payload={sourced} choice={supply}
+                  onChoose={(picked) => setSupplies((current) => ({ ...current, [approval.id]: picked }))} />
                 {check && (
                   <OrderCheck approval={approval} check={check} choice={choices[approval.id]}
                     onChoose={(choice) => setChoices((current) => ({ ...current, [approval.id]: choice }))} />
@@ -116,9 +124,10 @@ export function ApprovalTable({ approvals, confirmationPanel, onDecision, onDisp
                 {approval.status === "pending" ? (
                   <div className="actions">
                     <button className="button button-small" disabled={busyId !== null || awaitingChoice}
-                      title={awaitingChoice ? "Choose a quantity first" : undefined}
+                      title={awaitingChoice ? "Make the choices above first" : undefined}
                       onClick={() => onDecision(
                         approval, "approved", choices[approval.id], increases[approval.id],
+                        guard ? supply : undefined,
                       )}>Approve</button>
                     <button className="button button-small button-muted" disabled={busyId !== null} onClick={() => onDecision(approval, "rejected")}>Reject</button>
                   </div>
