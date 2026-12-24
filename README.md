@@ -302,18 +302,6 @@ docs/                      BC integrations guide, solution architecture diagram 
    $env:TF_VAR_openai_api_key = Read-Host -MaskInput "OpenAI API key"
    terraform init '-backend-config=backend.hcl'; terraform plan; terraform apply
    ```
-
-   Keep the quotes: PowerShell otherwise splits the argument at the dot. Set both
-   variables on every run; an empty OpenAI key makes Terraform remove that secret.
-   For an existing deployment both are in Key Vault (`openai-api-key`, and the
-   password inside `database-url`). With `azure_openai_enabled = true` the app
-   no longer uses the OpenAI key; keeping it lets you switch back by turning the
-   setting off.
-
-   Terraform refuses to destroy the Key Vault (`prevent_destroy`), so a full
-   `terraform destroy` stops with an error. Before removing that guard, check the
-   vault for secrets this configuration does not manage.
-
    For live Business Central, store the purchasing, reader and verifier client
    secrets in Key Vault, then set `bc_sandbox_verifier`, `bc_reader`,
    `replenishment_schedule_enabled` and
@@ -321,7 +309,7 @@ docs/                      BC integrations guide, solution architecture diagram 
    manifests, store the API key in Key Vault and set `dhl_api_key_secret_name`.
    Terraform does not configure the other carriers, weather or trends.
 2. **GitHub Actions**: the deploy identity uses OIDC federation. Set the secrets `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` and the variables listed in `.github/workflows/deploy.yml`. Pushes to `main` build and roll out new images only; Terraform changes are applied manually.
-3. **Custom domain** (frontend only): at the DNS host add `CNAME inventarmind` -> the web Container App FQDN and `TXT asuid.inventarmind` -> the environment verification ID, then run `az containerapp hostname add` and `az containerapp hostname bind` for a managed certificate. Add the new origin to `CORS_ORIGINS` and the SPA redirect URIs in Entra.
+
 ## Development checks
 
 ```powershell
