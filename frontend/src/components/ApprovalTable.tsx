@@ -13,6 +13,11 @@ interface ApprovalTableProps {
   replenishmentDispatch: boolean;
 }
 
+function lessonsOf(approval: Approval): { statement: string }[] {
+  const lessons = approval.payload.policy_lessons;
+  return Array.isArray(lessons) ? lessons : [];
+}
+
 export function ApprovalTable({ approvals, confirmationPanel, onDecision, onDispatch, onReconcile, onRecover, attemptedIds, busyId, replenishmentDispatch }: ApprovalTableProps) {
   if (approvals.length === 0) {
     return <div className="empty-state">No proposals yet. Run the agent workflow to create one.</div>;
@@ -39,6 +44,11 @@ export function ApprovalTable({ approvals, confirmationPanel, onDecision, onDisp
                     "Dispatch requires a separate sandbox enablement and target verification.",
                   )
                   : approval.summary}</span>
+                {lessonsOf(approval).length > 0 && (
+                  <span className="table-summary">
+                    From past decisions: {lessonsOf(approval).map((lesson) => lesson.statement).join(" ")}
+                  </span>
+                )}
                 {approval.dispatch?.status === "created" && confirmationPanel?.(approval)}
               </td>
               <td>

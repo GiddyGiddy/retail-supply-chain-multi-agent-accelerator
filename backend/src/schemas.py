@@ -19,6 +19,56 @@ class ApprovedExternalReport(BaseModel):
 
 class ApprovalDecision(BaseModel):
     decision: Literal["approved", "rejected"]
+    # Why a proposal was rejected; used for lessons when policy memory is on.
+    notes: str | None = Field(default=None, max_length=1000)
+
+
+class PolicyLessonStatus(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["active", "retracted"]
+
+
+class PolicyLessonResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    category: str
+    item_number: str | None
+    vendor_id: str | None
+    statement: str
+    evidence: list
+    contrary: int
+    status: str
+    retracted_by: str | None = None
+    updated_at: datetime
+
+    @field_serializer("updated_at")
+    def utc(self, value: datetime) -> datetime:
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+class PolicyObservationResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    approval_id: str
+    status: str
+    outcome: str
+    proposed: dict
+    changes: list | None = None
+    notes: str | None = None
+    root_cause: str | None = None
+    created_at: datetime
+
+    @field_serializer("created_at")
+    def utc(self, value: datetime) -> datetime:
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+class PolicyMemoryResponse(BaseModel):
+    lessons: list[PolicyLessonResponse]
+    observations: list[PolicyObservationResponse]
 
 
 class PurchaseOrderDispatchAttemptResponse(BaseModel):

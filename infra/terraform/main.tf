@@ -525,6 +525,10 @@ resource "azurerm_container_app" "api" {
         value = tostring(var.exception_strategy_enabled)
       }
       env {
+        name  = "POLICY_MEMORY_ENABLED"
+        value = tostring(var.policy_memory_enabled)
+      }
+      env {
         name  = "PACKING_LIST_EXTRACTION_ENABLED"
         value = tostring(var.packing_list_extraction_enabled)
       }
@@ -579,6 +583,11 @@ resource "azurerm_container_app" "api" {
     precondition {
       condition     = !var.exception_strategy_enabled || var.bc_reader != null
       error_message = "The exception strategist needs the Business Central reader."
+    }
+
+    precondition {
+      condition     = !var.policy_memory_enabled || var.bc_reader != null
+      error_message = "Policy memory needs the Business Central reader."
     }
 
     precondition {

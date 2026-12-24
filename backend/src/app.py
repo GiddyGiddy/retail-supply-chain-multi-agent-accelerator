@@ -1,7 +1,7 @@
 import asyncio
 import logging
 import os
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager, contextmanager, suppress
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Annotated
@@ -17,7 +17,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, selectinload
 
 from agents.graph.registry import agent_catalog
-from agents.graph.workflow import run_supply_chain_workflow
+from agents.graph.workflow import DEMO_INPUTS, run_supply_chain_workflow
 from agents.external_context.manifest import ManifestSubmission
 from agents.external_context.resolvers import ShipmentResolver
 from agents.external_context.summarizer import summarize_approved_report
@@ -50,10 +50,14 @@ from src.manifests import (
 )
 from src.models import (
     Approval, BusinessCentralOrderSnapshot, ExternalContextReport, PurchaseOrderDispatch, ReplenishmentRun,
-    ShipmentManifestLine as ManifestLine, VendorConfirmationCheck, DecisionCard, ExceptionCase,
+    ShipmentManifestLine as ManifestLine, VendorConfirmationCheck, DecisionCard, ExceptionCase, PolicyLesson,
 )
 from src.open_proposals import find_open_proposal, lock_item_location
 from src.planning import PlanningError, load_planning, planning_path
+from src.policy_memory import (
+    enabled as policy_memory_enabled, memory as policy_memory, policy_loop, record_rejection, relevant_lessons,
+    watch_drafts,
+)
 from src.purchase_order_dispatch import (
     dispatch_held_order, live_sandbox_dispatch_enabled, reconcile_sandbox_order, recover_sandbox_draft,
 )
@@ -73,6 +77,7 @@ from src.schemas import (
     PurchaseOrderDispatchResponse, PurchaseOrderReconciliationRequest, PurchaseOrderDraftRecoveryRequest,
     VendorConfirmationRequest, VendorConfirmationResponse, PackingListDraft, PackingListRequest,
     DecisionCardResponse, DecisionRequest, ExceptionCaseResponse, ExceptionDecisionRequest,
+    PolicyLessonResponse, PolicyLessonStatus, PolicyMemoryResponse,
 )
 from src.packing_list import draft_manifest, pdf_text
 from src.vendor_confirmation import compare, material_changes
@@ -153,6 +158,7 @@ async def lifespan(_: FastAPI):
         asyncio.create_task(carrier_eta_loop(SessionLocal)),
         asyncio.create_task(decision_card_loop(SessionLocal)),
         asyncio.create_task(exception_loop(SessionLocal, _sync_snapshot)),
+        asyncio.create_task(policy_loop(SessionLocal, _policy_reader)),
     ]
     try:
         yield
@@ -692,6 +698,8 @@ async def decide_approval(
     if decision.decision == "rejected":
         # Scheduled evaluation reads this so a rejection is not immediately re-proposed.
         approval.payload = {**approval.payload, "rejected_at": datetime.now(timezone.utc).isoformat()}
+        if policy_memory_enabled():
+            record_rejection(db, approval, decision.notes, user.subject)
     if decision.decision == "approved" and approval.payload.get("sourcing_strategy") == "VENDOR_PO":
         db.add(PurchaseOrderDispatch(
             approval_id=approval.id,
@@ -715,7 +723,60 @@ def dispatch_approval(
     user: Annotated[CurrentUser, Depends(require_approval_user)],
     db: Annotated[Session, Depends(get_db)],
 ) -> PurchaseOrderDispatch:
-    return dispatch_held_order(db, approval_id, user.subject)
+    dispatch = dispatch_held_order(db, approval_id, user.subject)
+    if policy_memory_enabled() and dispatch.status == "created":
+        # Capture the draft as Business Central created it, before anyone edits it.
+        try:
+            with _policy_reader() as client:
+                watch_drafts(db, client.read_purchase_order, only=approval_id)
+        except Exception as error:
+            # The order was sent; a failure here must not look like an uncertain dispatch.
+            db.rollback()
+            logger.warning("The new draft is not watched yet; it is picked up later: %s", error)
+        db.refresh(dispatch)
+    return dispatch
+
+
+@contextmanager
+def _policy_reader():
+    """A verified read-only Business Central client for following draft orders."""
+    config = BusinessCentralReadConfig.from_env()
+    config.validate()
+    verify_sandbox_target(
+        BusinessCentralConfig(
+            tenant_id=config.tenant_id, client_id=config.client_id, client_secret=config.client_secret,
+            company_id=config.company_id, environment=config.environment,
+        ),
+        SandboxVerifierCredentials.from_env(),
+    )
+    with BusinessCentralReadClient(config) as client:
+        yield client
+
+
+@app.get("/api/policy-lessons", response_model=PolicyMemoryResponse)
+def get_policy_memory(
+    _: Annotated[CurrentUser, Depends(require_approval_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> dict:
+    return policy_memory(db)
+
+
+@app.post("/api/policy-lessons/{lesson_id}/status", response_model=PolicyLessonResponse)
+def set_policy_lesson_status(
+    lesson_id: str,
+    request: PolicyLessonStatus,
+    user: Annotated[CurrentUser, Depends(require_approval_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> PolicyLesson:
+    """Retract a wrong lesson so agents no longer see it, or restore it."""
+    lesson = db.get(PolicyLesson, lesson_id)
+    if lesson is None:
+        raise HTTPException(status_code=404, detail="Lesson not found")
+    lesson.status = request.status
+    lesson.retracted_by = user.subject if request.status == "retracted" else None
+    lesson.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    return lesson
 
 
 @app.post("/api/approvals/{approval_id}/reconcile-no-order", response_model=PurchaseOrderDispatchResponse)
@@ -841,6 +902,7 @@ def sandbox_dispatch_target(_: Annotated[CurrentUser, Depends(get_current_user)]
         "replenishment_dispatch": live_sandbox_dispatch_enabled()
         and matches_sandbox_target(config.tenant_id, config.environment, config.company_id),
         "vendor_confirmation": confirmation_enabled(),
+        "policy_memory": policy_memory_enabled(),
     }
 
 
@@ -880,6 +942,9 @@ def run_agent(
     proposal = run_supply_chain_workflow(
         request.command.strip() if request else None,
         external_context=latest_external_context(db),
+        lessons=relevant_lessons(
+            db, DEMO_INPUTS["sku"], [vendor["vendor_id"] for vendor in DEMO_INPUTS["vendor_options"]],
+        ),
     )
     if not proposal["requires_human_approval"]:
         response.status_code = status.HTTP_200_OK

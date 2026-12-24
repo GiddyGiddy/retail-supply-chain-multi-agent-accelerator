@@ -188,6 +188,12 @@ variable "exception_strategy_enabled" {
   default     = false
 }
 
+variable "policy_memory_enabled" {
+  description = "Learn lessons from rejected proposals and from drafts edited in Business Central. Order figures and rejection notes are sent to the model service."
+  type        = bool
+  default     = false
+}
+
 variable "packing_list_extraction_enabled" {
   description = "Allow approvers to draft manifest rows from a supplier's packing list. The document text is sent to the model service."
   type        = bool

@@ -44,6 +44,8 @@ postgres_admin_username = "supplyadmin"
 # vendor_confirmation_enabled = false
 # Ranked trade-off options for delay, supplier confirmation and demand spike exceptions.
 # exception_strategy_enabled = false
+# Lessons from rejected proposals and from drafts edited in Business Central.
+# policy_memory_enabled = false
 # Draft manifest rows from a supplier's packing list (document text goes to the model service).
 # packing_list_extraction_enabled = false
 # Stock by location for transfer advice (publish the AL extension 1.1 first).

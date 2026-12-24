@@ -29,6 +29,7 @@ from src.manifests import ManifestScope, manifest_scope_from_env
 from src.models import Approval, DecisionCard
 from src.open_proposals import find_open_proposal, lock_item_location
 from src.planning import PlanningError, PlanningItem, from_business_central, load_planning, planning_path
+from src.policy_memory import relevant_lessons
 
 logger = logging.getLogger(__name__)
 
@@ -192,14 +193,14 @@ def purchase_proposal(
     })
 
 
-def _proposal(card: DecisionCard, snapshot_id: str) -> Approval:
+def _proposal(card: DecisionCard, snapshot_id: str, lessons: list[dict[str, Any]]) -> Approval:
     return purchase_proposal(
         card.item_number, card.content["unit"], card.content["buy"], title=f"Delay cover: {card.item_number}",
         reason=(
             f"chosen on a delay decision card: short {card.content['short_quantity']} "
             f"from {card.content['first_short_date']}. The delayed order still arrives."
         ),
-        snapshot_id=snapshot_id, extra={"decision_card_id": card.id},
+        snapshot_id=snapshot_id, extra={"decision_card_id": card.id, "policy_lessons": lessons},
     )
 
 
@@ -245,7 +246,8 @@ def decide(
             raise HTTPException(
                 status_code=409, detail="A proposal for this item is already open. See the approval queue.",
             )
-        approval = _proposal(card, planning_items(db, scope)[1])
+        lessons = relevant_lessons(db, card.item_number, [card.content["buy"].get("vendor_id")])
+        approval = _proposal(card, planning_items(db, scope)[1], lessons)
         db.add(approval)
         db.flush()
         db.execute(update(DecisionCard).where(DecisionCard.id == card_id).values(approval_id=approval.id))
