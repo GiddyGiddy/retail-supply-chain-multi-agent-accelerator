@@ -52,6 +52,9 @@ class FakeResolver:
     def __exit__(self, *args):
         pass
 
+    def aftership_slugs(self, tracking_number):
+        return set()
+
     def resolve(self, provider, key, carrier):
         if key.endswith("09"):
             return Resolution("unresolved", "not_found")

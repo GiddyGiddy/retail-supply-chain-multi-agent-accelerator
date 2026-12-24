@@ -178,6 +178,40 @@ class DecisionCardResponse(BaseModel):
         return value if value is None or value.tzinfo else value.replace(tzinfo=timezone.utc)
 
 
+class HygieneFindingResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    kind: str
+    title: str
+    severity: int
+    status: str
+    evidence: dict
+    candidates: list
+    choice: str
+    explanation: str | None = None
+    source: str
+    closed_by: str | None = None
+
+
+class HygieneLastRun(BaseModel):
+    started_at: datetime
+    report: dict | None = None
+
+
+class HygieneOverview(BaseModel):
+    enabled: bool
+    interval_hours: int
+    last_run: HygieneLastRun | None
+    findings: list[HygieneFindingResponse]
+
+
+class HygieneApplyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    candidate_id: str = Field(min_length=1, max_length=60)
+
+
 class NegotiationExecuteRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

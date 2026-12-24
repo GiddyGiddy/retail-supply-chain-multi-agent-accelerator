@@ -86,6 +86,46 @@ class ExceptionCase(Base):
     approval_id: Mapped[str | None] = mapped_column(ForeignKey("approvals.id"), nullable=True)
 
 
+class HygieneRun(Base):
+    """One scheduled watchdog pass per time slot, so replicas and restarts do not repeat it."""
+
+    __tablename__ = "hygiene_runs"
+
+    slot: Mapped[str] = mapped_column(String(16), primary_key=True)
+    report: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class HygieneFinding(Base):
+    """A data problem the watchdog found, its candidate fixes and what a person did about it."""
+
+    __tablename__ = "hygiene_findings"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    key: Mapped[str] = mapped_column(String(200), nullable=False, index=True)
+    # stale_draft, unit_mismatch, carrier_unmapped, stuck_operation
+    kind: Mapped[str] = mapped_column(String(30), nullable=False)
+    title: Mapped[str] = mapped_column(String(300), nullable=False)
+    severity: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    # open, dismissed, resolved (no longer found, or fixed here)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="open", index=True)
+    evidence: Mapped[dict] = mapped_column(JSON, nullable=False)
+    candidates: Mapped[list] = mapped_column(JSON, nullable=False)
+    choice: Mapped[str] = mapped_column(String(60), nullable=False)
+    explanation: Mapped[str | None] = mapped_column(Text, nullable=True)
+    source: Mapped[str] = mapped_column(String(10), nullable=False, default="rules")
+    signature: Mapped[str] = mapped_column(String(64), nullable=False)
+    snooze_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    closed_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+
+
 class NegotiationCase(Base):
     """A supplier's emailed reply about a draft order, the counter-offers for it and what was done."""
 

@@ -216,6 +216,12 @@ variable "policy_memory_enabled" {
   default     = false
 }
 
+variable "hygiene_enabled" {
+  description = "Check daily for stale draft orders, failed manifest lines and stuck operations. Findings are sent to the model service when one is set."
+  type        = bool
+  default     = false
+}
+
 variable "packing_list_extraction_enabled" {
   description = "Allow approvers to draft manifest rows from a supplier's packing list. The document text is sent to the model service."
   type        = bool

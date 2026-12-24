@@ -558,6 +558,10 @@ resource "azurerm_container_app" "api" {
         }
       }
       env {
+        name  = "HYGIENE_ENABLED"
+        value = tostring(var.hygiene_enabled)
+      }
+      env {
         name  = "PACKING_LIST_EXTRACTION_ENABLED"
         value = tostring(var.packing_list_extraction_enabled)
       }
@@ -624,6 +628,11 @@ resource "azurerm_container_app" "api" {
         var.bc_reader != null && (var.azure_openai_enabled || var.openai_api_key != "")
       )
       error_message = "Supplier negotiation needs the Business Central reader and a model service; sending needs negotiation_mail."
+    }
+
+    precondition {
+      condition     = !var.hygiene_enabled || var.bc_reader != null
+      error_message = "The data hygiene watchdog needs the Business Central reader."
     }
 
     precondition {

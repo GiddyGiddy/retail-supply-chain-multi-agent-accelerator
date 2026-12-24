@@ -70,6 +70,7 @@ td:first-child { min-width: 300px; }
 .manifest-form textarea { font-family: ui-monospace, Consolas, monospace; resize: vertical; }
 .negotiation textarea { display: block; width: 100%; margin: 6px 0 10px; padding: 10px; border: 1px solid #dce6e1; border-radius: 9px; color: #172f3b; font: inherit; line-height: 1.5; resize: vertical; }
 .negotiation blockquote, .negotiation pre { margin: 8px 0; padding-left: 12px; border-left: 3px solid #dce6e1; white-space: pre-wrap; }
+.hygiene pre { margin: 8px 0; padding-left: 12px; border-left: 3px solid #dce6e1; white-space: pre-wrap; word-break: break-all; font-size: 12px; }
 .empty-state { color: #697d85; background: #f7f9f8; border-radius: 10px; padding: 25px; margin-top: 18px; text-align: center; }
 .notice { color: #226e49; background: #ecf8f0; border-radius: 8px; padding: 10px 12px; font-size: 13px; }
 .error { color: #a53d3d; background: #fff1f1; padding: 10px 12px; border-radius: 8px; }

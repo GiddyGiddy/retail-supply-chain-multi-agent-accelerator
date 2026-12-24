@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { AccountInfo } from "@azure/msal-browser";
 import { apiRequest } from "../api";
 import { AgentStatus } from "../components/AgentStatus";
+import { DataHygiene } from "../components/DataHygiene";
 import { DecisionCards } from "../components/DecisionCards";
 import { DelayImpacts } from "../components/DelayImpacts";
 import { ExceptionStrategies } from "../components/ExceptionStrategies";
@@ -115,6 +116,7 @@ export function Dashboard({ account }: DashboardProps) {
       <DecisionCards account={account} onProposal={() => void refresh()} />
       <Replenishment account={account} onEvaluated={() => void refresh()} />
       <PolicyMemory account={account} />
+      <DataHygiene account={account} />
       <section className="card">
         <p className="eyebrow">EXTERNAL CONTEXT · ADVISORY ONLY</p>
         <h2>Weather, trends and shipments</h2>
