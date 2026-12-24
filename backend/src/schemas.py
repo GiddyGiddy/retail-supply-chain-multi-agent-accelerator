@@ -9,6 +9,34 @@ class AgentRunRequest(BaseModel):
     command: str = Field(default="", max_length=2000)
 
 
+class QuestionRequest(BaseModel):
+    question: str = Field(min_length=3, max_length=1000)
+
+
+class QuestionRisk(BaseModel):
+    level: Literal["low", "medium", "high"]
+    title: str
+    detail: str
+    # Ids of the facts the risk rests on.
+    sources: list[str]
+
+
+class QuestionFact(BaseModel):
+    id: str
+    text: str
+
+
+class QuestionResponse(BaseModel):
+    status: Literal["answered", "clarify", "unavailable"]
+    message: str
+    item: str | None = None
+    vendor: str | None = None
+    snapshot_fetched_at: datetime | None = None
+    risks: list[QuestionRisk] = Field(default_factory=list)
+    facts: list[QuestionFact] = Field(default_factory=list)
+    not_checked: list[str] = Field(default_factory=list)
+
+
 class ApprovedExternalReport(BaseModel):
     source: str = Field(min_length=1, max_length=200)
     observed_at: datetime
