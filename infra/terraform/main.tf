@@ -558,6 +558,26 @@ resource "azurerm_container_app" "api" {
         }
       }
       env {
+        name  = "DEMAND_TRIAGE_ENABLED"
+        value = tostring(var.demand_triage_enabled)
+      }
+      env {
+        name  = "ORDER_PRIORITY_ENABLED"
+        value = tostring(var.order_priority_enabled)
+      }
+      env {
+        name  = "STOCKOUT_BRIEF_ENABLED"
+        value = tostring(var.stockout_brief_enabled)
+      }
+      env {
+        name  = "DEMAND_FORECAST_ENABLED"
+        value = tostring(var.demand_forecast_enabled)
+      }
+      env {
+        name  = "DEMAND_SCENARIOS_ENABLED"
+        value = tostring(var.demand_scenarios_enabled)
+      }
+      env {
         name  = "HYGIENE_ENABLED"
         value = tostring(var.hygiene_enabled)
       }
@@ -628,6 +648,35 @@ resource "azurerm_container_app" "api" {
         var.bc_reader != null && (var.azure_openai_enabled || var.openai_api_key != "")
       )
       error_message = "Supplier negotiation needs the Business Central reader and a model service; sending needs negotiation_mail."
+    }
+
+    precondition {
+      condition     = !var.demand_triage_enabled || var.bc_reader != null
+      error_message = "The demand order check needs the Business Central reader."
+    }
+
+    precondition {
+      condition = !var.order_priority_enabled || (
+        var.exception_strategy_enabled && (var.azure_openai_enabled || var.openai_api_key != "")
+      )
+      error_message = "Order priority needs the exception strategist and a model service."
+    }
+
+    precondition {
+      condition     = !var.stockout_brief_enabled || var.bc_reader != null
+      error_message = "Stockout briefs need the Business Central reader."
+    }
+
+    precondition {
+      condition     = !var.demand_forecast_enabled || var.bc_reader != null
+      error_message = "The sales forecast needs the Business Central reader."
+    }
+
+    precondition {
+      condition = !var.demand_scenarios_enabled || (
+        var.bc_reader != null && (var.azure_openai_enabled || var.openai_api_key != "")
+      )
+      error_message = "Forecast increases need the Business Central reader and a model service."
     }
 
     precondition {

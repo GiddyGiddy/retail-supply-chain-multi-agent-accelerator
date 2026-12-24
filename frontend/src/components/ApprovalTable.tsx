@@ -1,10 +1,16 @@
-import type { ReactNode } from "react";
-import type { Approval } from "../types";
+import { useState, type ReactNode } from "react";
+import type { Approval, QuantityChoice, StockoutBrief, StockProjection } from "../types";
+import { Brief } from "./Brief";
+import { ForecastEvidence, scenarioOf } from "./ForecastEvidence";
+import { demandCheckOf, OrderCheck } from "./OrderCheck";
+import { Projection } from "./Projection";
 
 interface ApprovalTableProps {
   approvals: Approval[];
   confirmationPanel?: (approval: Approval) => ReactNode;
-  onDecision: (approval: Approval, decision: "approved" | "rejected") => void;
+  onDecision: (
+    approval: Approval, decision: "approved" | "rejected", quantity?: QuantityChoice, includeIncrease?: boolean,
+  ) => void;
   onDispatch: (approval: Approval) => void;
   onReconcile: (approval: Approval) => void;
   onRecover: (approval: Approval) => void;
@@ -19,6 +25,9 @@ function lessonsOf(approval: Approval): { statement: string }[] {
 }
 
 export function ApprovalTable({ approvals, confirmationPanel, onDecision, onDispatch, onReconcile, onRecover, attemptedIds, busyId, replenishmentDispatch }: ApprovalTableProps) {
+  const [choices, setChoices] = useState<Record<string, QuantityChoice>>({});
+  const [increases, setIncreases] = useState<Record<string, boolean>>({});
+
   if (approvals.length === 0) {
     return <div className="empty-state">No proposals yet. Run the agent workflow to create one.</div>;
   }
@@ -34,10 +43,16 @@ export function ApprovalTable({ approvals, confirmationPanel, onDecision, onDisp
           <tr><th>Proposal</th><th>Status</th><th>Created</th><th>Decision</th></tr>
         </thead>
         <tbody>
-          {approvals.map((approval) => (
+          {approvals.map((approval) => {
+            const check = demandCheckOf(approval);
+            const scenario = scenarioOf(approval);
+            const awaitingChoice = (check?.choice_required === true && !choices[approval.id])
+              || (scenario?.only_scenario === true && !increases[approval.id]);
+            return (
             <tr key={approval.id}>
               <td>
                 <strong>{approval.title}</strong>
+                <Brief brief={approval.payload.brief as StockoutBrief | undefined} />
                 <span className="table-summary">{approval.payload.sandbox_test === true
                   ? approval.summary.replace(
                     "This proposal cannot be dispatched.",
@@ -48,6 +63,17 @@ export function ApprovalTable({ approvals, confirmationPanel, onDecision, onDisp
                   <span className="table-summary">
                     From past decisions: {lessonsOf(approval).map((lesson) => lesson.statement).join(" ")}
                   </span>
+                )}
+                <Projection projection={approval.payload.projection as StockProjection | undefined}
+                  unit={String(approval.payload.unit_of_measure ?? "units")} />
+                {check && (
+                  <OrderCheck approval={approval} check={check} choice={choices[approval.id]}
+                    onChoose={(choice) => setChoices((current) => ({ ...current, [approval.id]: choice }))} />
+                )}
+                {scenario && (
+                  <ForecastEvidence approval={approval} scenario={scenario} choice={choices[approval.id]}
+                    included={increases[approval.id] === true}
+                    onInclude={(included) => setIncreases((current) => ({ ...current, [approval.id]: included }))} />
                 )}
                 {approval.dispatch?.status === "created" && confirmationPanel?.(approval)}
               </td>
@@ -87,7 +113,11 @@ export function ApprovalTable({ approvals, confirmationPanel, onDecision, onDisp
               <td>
                 {approval.status === "pending" ? (
                   <div className="actions">
-                    <button className="button button-small" disabled={busyId !== null} onClick={() => onDecision(approval, "approved")}>Approve</button>
+                    <button className="button button-small" disabled={busyId !== null || awaitingChoice}
+                      title={awaitingChoice ? "Choose a quantity first" : undefined}
+                      onClick={() => onDecision(
+                        approval, "approved", choices[approval.id], increases[approval.id],
+                      )}>Approve</button>
                     <button className="button button-small button-muted" disabled={busyId !== null} onClick={() => onDecision(approval, "rejected")}>Reject</button>
                   </div>
                 ) : approval.status === "approved" && sendable(approval) &&
@@ -116,7 +146,8 @@ export function ApprovalTable({ approvals, confirmationPanel, onDecision, onDisp
                 ) : <span className="muted">Recorded</span>}
               </td>
             </tr>
-          ))}
+            );
+          })}
         </tbody>
       </table>
     </div>

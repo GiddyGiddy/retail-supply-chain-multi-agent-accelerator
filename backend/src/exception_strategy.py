@@ -31,6 +31,7 @@ from src.integrations.business_central_reader import OpenPurchaseOrders
 from src.manifests import ManifestScope, current_manifests, manifest_scope_from_env
 from src.models import BusinessCentralOrderSnapshot, ExceptionCase
 from src.open_proposals import find_open_proposal, lock_item_location
+from src.order_priority import enabled as order_priority_enabled, ensure_ranked, saved_priority
 from src.policy_memory import relevant_lessons
 
 logger = logging.getLogger(__name__)
@@ -283,6 +284,7 @@ def _bundle(
     facts, options = build(
         case.kind, case.item_number, case.trigger, snapshot=snapshot, planning=item_planning, impact=impact,
         manifests=manifests, open_proposal=proposal, today=now.date(),
+        order_priority=saved_priority(db, snapshot, case.item_number),
     )
     vendors = [vendor.vendor_id for vendor in item_planning.vendors] if item_planning else []
     lessons = relevant_lessons(db, case.item_number, [*vendors, case.trigger.get("vendor_id")])
@@ -325,6 +327,17 @@ def analyze_queued(
     return ready
 
 
+def _snapshot_to_rank(db: Session, scope: ManifestScope, case: ExceptionCase) -> OpenPurchaseOrders | None:
+    """The snapshot whose orders need a priority before options are built, for delay cases."""
+    if case.kind != "delay" or not order_priority_enabled():
+        return None
+    saved = latest_snapshot(db, scope)
+    try:
+        return OpenPurchaseOrders.model_validate(saved.snapshot) if saved else None
+    except ValidationError:
+        return None
+
+
 def _analyze(
     session_factory: Callable[[], Session], scope: ManifestScope, case_id: str, *,
     refresh: Refresh | None, now: datetime,
@@ -346,6 +359,11 @@ def _analyze(
             except Exception as error:
                 logger.warning("Could not refresh Business Central for an exception: %s", error)
                 db.rollback()
+        item, snapshot = case.item_number, _snapshot_to_rank(db, scope, case)
+    if snapshot is not None:
+        ensure_ranked(session_factory, snapshot, item)
+    with session_factory() as db:
+        case = db.get(ExceptionCase, case_id)
         try:
             facts, options, _ = _bundle(db, scope, case, get_latest(db), now)
         except OptionDataError as error:

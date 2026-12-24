@@ -216,6 +216,36 @@ variable "policy_memory_enabled" {
   default     = false
 }
 
+variable "demand_triage_enabled" {
+  description = "Flag duplicate and unusually large sales orders before proposing replenishment. Customer numbers and order figures are sent to the model service when one is set."
+  type        = bool
+  default     = false
+}
+
+variable "order_priority_enabled" {
+  description = "Mark which sales orders to protect when a delay leaves stock short. Order details and comments are sent to the model service."
+  type        = bool
+  default     = false
+}
+
+variable "stockout_brief_enabled" {
+  description = "Add a short explanation to delay cards and proposals. Order, shipment and vendor references and quantities are sent to the model service when one is set."
+  type        = bool
+  default     = false
+}
+
+variable "demand_forecast_enabled" {
+  description = "Forecast demand from posted sales and project stock day by day. Items without a planned weekly demand are then ordered on the forecast."
+  type        = bool
+  default     = false
+}
+
+variable "demand_scenarios_enabled" {
+  description = "Let the model propose evidence-backed forecast increases for a person to include. Evidence and item figures are sent to the model service."
+  type        = bool
+  default     = false
+}
+
 variable "hygiene_enabled" {
   description = "Check daily for stale draft orders, failed manifest lines and stuck operations. Findings are sent to the model service when one is set."
   type        = bool

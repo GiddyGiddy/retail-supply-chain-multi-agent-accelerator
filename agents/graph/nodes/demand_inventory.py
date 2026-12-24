@@ -146,10 +146,15 @@ def build_snapshot(
     incoming = _due_by(state.get("incoming_supply", []), horizon)
     committed = _due_by(state.get("committed_demand", []), horizon)
     lead_time_demand = round(round(daily_demand, 2) * lead_time_days)
+    # Extra forecast from an evidence-backed scenario; only used for the variant a person may choose.
+    lead_time_demand += state.get("forecast_uplift", 0)
+    # A one-off order is covered on top of normal demand; otherwise it would use up the forecast.
+    one_off = min(state.get("one_off_demand", 0), committed)
     # Open orders consume the forecast, so take the larger of the two rather than adding them.
     # An item's own reorder point is a floor, as it already allows for lead-time demand.
     reorder_point = max(
-        state.get("item_reorder_point", 0), safety_stock + max(lead_time_demand, committed)
+        state.get("item_reorder_point", 0),
+        safety_stock + one_off + max(lead_time_demand, committed - one_off),
     )
 
     return InventorySnapshot(

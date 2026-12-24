@@ -15,12 +15,19 @@ class ApprovedExternalReport(BaseModel):
     expires_at: datetime
     text: str = Field(min_length=1, max_length=10000)
     approved_and_sanitized: Literal[True]
+    # Items (and optionally a location) the report concerns; only tagged reports can raise a forecast.
+    item_numbers: list[str] = Field(default_factory=list, max_length=50)
+    location_code: str | None = Field(default=None, max_length=20)
 
 
 class ApprovalDecision(BaseModel):
     decision: Literal["approved", "rejected"]
     # Why a proposal was rejected; used for lessons when policy memory is on.
     notes: str | None = Field(default=None, max_length=1000)
+    # Required when the order check flagged orders that change the quantity.
+    quantity_choice: Literal["standard", "adjusted"] | None = None
+    # Add the evidence-backed forecast increase to the approved quantity.
+    include_forecast_increase: bool = False
 
 
 class PolicyLessonStatus(BaseModel):

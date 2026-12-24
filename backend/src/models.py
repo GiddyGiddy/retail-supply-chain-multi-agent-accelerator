@@ -263,6 +263,18 @@ class ReplenishmentRun(Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class ModelAnswer(Base):
+    """What the model said about one set of facts, so it is asked only once."""
+
+    __tablename__ = "model_answers"
+
+    signature: Mapped[str] = mapped_column(String(64), primary_key=True)
+    answers: Mapped[dict] = mapped_column(JSON, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+
+
 class ExternalContextReport(Base):
     __tablename__ = "external_context_reports"
 

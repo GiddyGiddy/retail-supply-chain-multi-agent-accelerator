@@ -8,6 +8,7 @@ The strategist model may rank these, but every figure here is computed by this m
 
 import math
 import os
+from collections.abc import Callable
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any, NamedTuple
@@ -15,7 +16,7 @@ from typing import Any, NamedTuple
 from agents.guardrails.deterministic import requires_escalated_review
 from src.delay_impact import ItemImpact
 from src.integrations.business_central_reader import OpenPurchaseOrders, PurchaseOrderLineView, SalesLineView
-from src.netting import ZERO, Demand, dated, shortfalls
+from src.netting import ZERO, Demand, allocate, dated, shortfalls
 from src.planning import PlanningItem
 from src.transfer_advice import LocalShortage, advise
 
@@ -97,6 +98,29 @@ def _late_rows(
                 break
         rows.append(_Late(line.order_number, line.line_no, line.due, units, covered))
     return rows
+
+
+def _rank(priority: dict[str, str], order_number: str) -> int:
+    """Lower is served first; with no priority, every order ranks the same."""
+    return {"protect": 0, "can_wait": 2}.get(priority.get(order_number), 1)
+
+
+def _prioritised_rows(
+    on_hand: Decimal, planned: list[tuple[date, Decimal]], supply: list[tuple[date, Decimal]],
+    demand: list[Demand], priority: dict[str, str], by_due_date: list[_Late],
+) -> list[_Late]:
+    """The same delayed units as by_due_date, moved onto the orders that can better wait."""
+    def rank(line: Demand) -> int:
+        return _rank(priority, line.order_number)
+
+    was = allocate(on_hand, planned, demand, rank)
+    now = allocate(on_hand, supply, demand, rank)
+    rows = [
+        _Late(line.order_number, line.line_no, line.due, short - old, covered)
+        for line, (old, _), (short, covered) in zip(demand, was, now) if short > old
+    ]
+    total = sum((row.quantity for row in by_due_date), ZERO)
+    return rows if sum((row.quantity for row in rows), ZERO) == total else by_due_date
 
 
 def _lowest_stock(on_hand: Decimal, supply: list[tuple[date, Decimal]], demand: list[Demand]) -> Decimal:
@@ -235,8 +259,8 @@ def _tier_quantity(needed: Decimal, minimum: int, multiple: int) -> int:
 
 def _buy_option(
     kind: str, trigger: dict[str, Any], position: _Position, planning: PlanningItem | None,
-    actual: list[tuple[date, Decimal]], before: list[Decimal], rows: list[_Late], *,
-    planned: list[tuple[date, Decimal]] | None, short: Decimal,
+    actual: list[tuple[date, Decimal]], rows_for: Callable[[list[tuple[date, Decimal]]], list[_Late]],
+    rows: list[_Late], *, short: Decimal,
     first_short: date | None, covered: date | None, company_wide: bool, delayed_quantity: Decimal,
     open_proposal: dict[str, Any] | None, today: date,
 ) -> dict[str, Any]:
@@ -280,7 +304,7 @@ def _buy_option(
         total = round(quantity * vendor.unit_cost + vendor.delivery_cost, 2)
         if company_wide:
             supply = [*actual, (arrives, Decimal(quantity))]
-            after = _late_rows(position.on_hand, supply, position.demand, before, planned)
+            after = rows_for(supply)
             units_after = sum((row.quantity for row in after), ZERO)
             days_after = _max_days(after)
         elif first_short and arrives <= first_short:
@@ -358,9 +382,9 @@ def _backorder(rows: list[_Late], unit: str) -> list[str]:
 
 def _local_rows(
     shortages: list[LocalShortage], position: _Position, codes: dict[str, str], covered: date | None,
-    *, with_transfers: bool,
+    *, with_transfers: bool, priority: dict[str, str] | None = None,
 ) -> list[_Late]:
-    """The latest-due orders at each short location, for what is missing with or without the transfers."""
+    """At each short location, the orders that wait: those that can, then the latest due."""
     rows = []
     for shortage in shortages:
         late = [s for s in shortage.suggestions if s.in_time is False]
@@ -370,7 +394,9 @@ def _local_rows(
         )
         ready = covered or (max((s.arrives for s in late if s.arrives), default=None) if with_transfers else None)
         here = [sale for sale in position.sales if codes.get(str(sale.location_id), "") == shortage.location_code]
-        for sale in sorted(here, key=lambda s: (s.shipment_date or date.min, s.order_number), reverse=True):
+        for sale in sorted(here, key=lambda s: (
+            _rank(priority or {}, s.order_number), s.shipment_date or date.min, s.order_number,
+        ), reverse=True):
             if missing <= 0:
                 break
             quantity = min(missing, sale.quantity - sale.shipped_quantity)
@@ -384,6 +410,7 @@ def _local_rows(
 def _transfer_option(
     shortages: list[LocalShortage], rows: list[_Late], position: _Position, codes: dict[str, str],
     *, short: Decimal, covered: date | None, company_wide: bool, locations_known: bool,
+    priority: dict[str, str],
 ) -> dict[str, Any]:
     transfers = [
         {"from_location": s.from_location, "to_location": shortage.location_code, "quantity": _number(s.quantity),
@@ -394,7 +421,7 @@ def _transfer_option(
         # Company-wide netting already counts stock at every location, so a transfer adds no units.
         late_rows, units_after = rows, short
     else:
-        late_rows = _local_rows(shortages, position, codes, covered, with_transfers=True)
+        late_rows = _local_rows(shortages, position, codes, covered, with_transfers=True, priority=priority)
         units_after = sum((row.quantity for row in late_rows), ZERO)
     actions = [
         f"Create a transfer order in Business Central: {t['quantity']} {position.unit} from {t['from_location']} "
@@ -408,9 +435,10 @@ def _transfer_option(
         if company_wide and units_after:
             explanation += " The company as a whole is short, so transfers only choose which orders wait."
     elif late_rows:
+        waits = "the order(s) marked as able to wait, then the latest-due," if priority else "the latest-due"
         explanation = (
             "No other location has spare stock" if locations_known else "Location stock is not read"
-        ) + f"; backorder the latest-due {_number(units_after)} {position.unit} and tell sales now."
+        ) + f"; backorder {waits} {_number(units_after)} {position.unit} and tell sales now."
     else:
         explanation = "Nothing is short at any location, so there is nothing to move or backorder."
     return {
@@ -471,6 +499,11 @@ def receipts_without(position: _Position, po_number: str | None, today: date) ->
     return _receipts([pair for pair in position.receipts if pair[0] != po_number], today)
 
 
+def expected_receipts(position: _Position, impact: ItemImpact | None, today: date) -> list[tuple[date, Decimal]]:
+    """Open receipts by the date they are now expected: the carrier's where a shipment is late."""
+    return _delayed(position.receipts, impact, today)[1] if impact else receipts_without(position, None, today)
+
+
 def slipping_sales(
     position: _Position, planned: list[tuple[date, Decimal]], actual: list[tuple[date, Decimal]],
 ) -> list[_Late]:
@@ -482,11 +515,15 @@ def slipping_sales(
 def build(
     kind: str, item: str, trigger: dict[str, Any], *, snapshot: OpenPurchaseOrders, planning: PlanningItem | None,
     impact: ItemImpact | None, manifests: list[dict[str, Any]], open_proposal: dict[str, Any] | None, today: date,
+    order_priority: dict[str, dict[str, str]] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """The read-only facts for the strategist and options A, B and C."""
     if snapshot.demand is None:
         raise OptionDataError(snapshot.demand_error or "The snapshot has no stock or sales data.")
     delay = kind == "delay"
+    # Priority decides who waits for a late shipment; other exceptions keep due-date order.
+    order_priority = (order_priority or {}) if delay else {}
+    priority = {number: entry["priority"] for number, entry in order_priority.items()}
     position = _position(item, snapshot, planning, today=today, drafts=not delay)
     codes = snapshot.demand.locations.codes if snapshot.demand.locations else {}
     if delay:
@@ -501,7 +538,14 @@ def build(
     )
     # A changed confirmation can push orders that were already late further; delays match the delay report.
     plan = planned if kind == "vendor_confirmation" else None
-    rows = _late_rows(position.on_hand, actual, position.demand, before, plan)
+
+    def rows_for(supply: list[tuple[date, Decimal]]) -> list[_Late]:
+        by_due_date = _late_rows(position.on_hand, supply, position.demand, before, plan)
+        if not priority:
+            return by_due_date
+        return _prioritised_rows(position.on_hand, planned, supply, position.demand, priority, by_due_date)
+
+    rows = rows_for(actual)
     short = sum((row.quantity for row in rows), ZERO)
     shortages = list(impact.local_shortages) if delay else _local_shortages(
         item, kind, trigger, position, snapshot, today,
@@ -518,7 +562,7 @@ def build(
             covered = max(line.revised_date for line in impact.late_lines)
         elif trigger.get("confirmed_date"):
             covered = date.fromisoformat(trigger["confirmed_date"])
-        rows = _local_rows(shortages, position, codes, covered, with_transfers=False)
+        rows = _local_rows(shortages, position, codes, covered, with_transfers=False, priority=priority)
     delayed_quantity = (
         sum((line.quantity for line in impact.late_lines), ZERO) if delay
         else Decimal(trigger.get("ordered_quantity") or 0)
@@ -527,13 +571,13 @@ def build(
     max_days = _max_days(rows)
     options = [
         _buy_option(
-            kind, trigger, position, planning, actual, before, rows, planned=plan, short=short,
+            kind, trigger, position, planning, actual, rows_for, rows, short=short,
             first_short=first_short, covered=covered, company_wide=company_wide,
             delayed_quantity=delayed_quantity, open_proposal=open_proposal, today=today,
         ),
         _transfer_option(
             shortages, rows, position, codes, short=short, covered=covered, company_wide=company_wide,
-            locations_known=snapshot.demand.locations is not None,
+            locations_known=snapshot.demand.locations is not None, priority=priority,
         ),
         _absorb_option(
             kind, trigger, position, rows, short=short, lowest=lowest, max_days=max_days,
@@ -577,4 +621,11 @@ def build(
         "vendor_tiers": [v.model_dump() for v in planning.vendors] if planning else [],
         "vendor_currency": planning.currency if planning else None,
     }
+    if order_priority:
+        facts["order_priority"] = [
+            {"order_number": number, **entry} for number, entry in sorted(order_priority.items())
+            if entry["priority"] != "normal"
+        ]
+    if delay and impact.projection:
+        facts["projection"] = {key: value for key, value in impact.projection.items() if key != "weeks"}
     return facts, options

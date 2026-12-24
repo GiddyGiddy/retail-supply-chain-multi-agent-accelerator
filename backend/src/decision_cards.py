@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 
 from agents.graph.nodes.procurement_vendor import build_po_draft
 from agents.guardrails.deterministic import requires_escalated_review
+from src import model_answers, stockout_brief
 from src.allocation_validation import latest_snapshot
 from src.delay_impact import ItemImpact, delay_impacts, shipment_expiries
 from src.external_context import get_latest
@@ -28,7 +29,7 @@ from src.integrations.business_central_reader import OpenPurchaseOrders
 from src.manifests import ManifestScope, manifest_scope_from_env
 from src.models import Approval, DecisionCard
 from src.open_proposals import find_open_proposal, lock_item_location
-from src.planning import PlanningError, PlanningItem, from_business_central, load_planning, planning_path
+from src.planning import PlanningItem, merged_items
 from src.policy_memory import relevant_lessons
 
 logger = logging.getLogger(__name__)
@@ -50,13 +51,7 @@ def planning_items(db: Session, scope: ManifestScope) -> tuple[dict[str, Plannin
     saved = latest_snapshot(db, scope)
     snapshot = OpenPurchaseOrders.model_validate(saved.snapshot) if saved else None
     rows = snapshot.demand.planning_rows if snapshot and snapshot.demand else None
-    items = {item.sku: item for item in from_business_central(rows or [])[0]}
-    if planning_path():
-        try:
-            items.update({item.sku: item for item in load_planning().items})
-        except PlanningError as error:
-            logger.warning("The planning file is ignored for delay and exception options: %s", error)
-    return items, saved.id if saved else ""
+    return merged_items(rows), saved.id if saved else ""
 
 
 def _buy(item: PlanningItem | None, short: Decimal, first_short: date, covered: date | None, today: date) -> dict:
@@ -157,20 +152,57 @@ def refresh(db: Session, scope: ManifestScope, context: dict[str, Any], *, now: 
             elif card.status == "decided":
                 card.status = "closed"
 
+    def explained(number: str, content: dict[str, Any], impact: ItemImpact) -> dict[str, Any]:
+        # The projection and brief are not the card's figures, so they do not change the version.
+        if impact.projection:
+            content = {**content, "projection": impact.projection}
+        if not stockout_brief.enabled():
+            return content
+        return {**content, "brief": stockout_brief.cached(db, stockout_brief.card_trace(number, content))}
+
     planning, _ = planning_items(db, scope)
     for number, impact in shortages.items():
         content = build_content(impact, planning.get(number), now.date())
         expires = delay_expiry(impact, context, content["first_short_date"], now)
         current = next((card for card in live if card.item_number == number and card.status == "open"), None)
         if current is not None:
-            current.content, current.version, current.expires_at = content, _version(content), expires
+            current.version, current.content, current.expires_at = (
+                _version(content), explained(number, content, impact), expires,
+            )
             continue
         decided = [card for card in live if card.item_number == number and card.status == "decided"]
         if decided and not shortage_worse(content, decided[-1].content):
             continue
         if expires > now:
-            db.add(DecisionCard(item_number=number, content=content, version=_version(content), expires_at=expires))
+            db.add(DecisionCard(
+                item_number=number, content=explained(number, content, impact), version=_version(content),
+                expires_at=expires,
+            ))
     db.commit()
+
+
+def write_briefs(session_factory: Callable[[], Session]) -> None:
+    """Have the model phrase the briefs of open cards. Not done while a page waits or a lock is held."""
+    with session_factory() as db:
+        pending = [
+            (card.id, card.version, card.item_number, card.content)
+            for card in db.scalars(select(DecisionCard).where(DecisionCard.status == "open"))
+            if (card.content.get("brief") or {}).get("source") == "rules"
+        ]
+    for card_id, version, item, content in pending:
+        trace = stockout_brief.card_trace(item, content)
+        text = stockout_brief.ask(trace)
+        if not text:
+            continue
+        with session_factory() as db:
+            model_answers.save(db, trace.signature, {"text": text})
+            db.execute(
+                update(DecisionCard)
+                .where(DecisionCard.id == card_id, DecisionCard.status == "open", DecisionCard.version == version)
+                .values(content={**content, "brief": trace.fill(text, "llm")})
+                .execution_options(synchronize_session=False)
+            )
+            db.commit()
 
 
 def purchase_proposal(
@@ -200,7 +232,10 @@ def _proposal(card: DecisionCard, snapshot_id: str, lessons: list[dict[str, Any]
             f"chosen on a delay decision card: short {card.content['short_quantity']} "
             f"from {card.content['first_short_date']}. The delayed order still arrives."
         ),
-        snapshot_id=snapshot_id, extra={"decision_card_id": card.id, "policy_lessons": lessons},
+        snapshot_id=snapshot_id, extra={
+            "decision_card_id": card.id, "policy_lessons": lessons,
+            **({"brief": card.content["brief"]} if card.content.get("brief") else {}),
+        },
     )
 
 
@@ -266,6 +301,8 @@ async def decision_card_loop(session_factory: Callable[[], Session]) -> None:
     def once() -> None:
         with session_factory() as db:
             refresh(db, manifest_scope_from_env(), get_latest(db))
+        if stockout_brief.enabled():
+            write_briefs(session_factory)
 
     await asyncio.sleep(START_SECONDS)
     while True:

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import type { AccountInfo } from "@azure/msal-browser";
 import { apiRequest } from "../api";
+import type { StockProjection } from "../types";
+import { Projection } from "./Projection";
 
 type OptionKey = "A" | "B" | "C";
 
@@ -30,6 +32,8 @@ export interface ExceptionCase {
     unit: string;
     position: { units_short: string; first_short_date: string | null };
     policy_lessons?: { id: string; statement: string }[];
+    order_priority?: { order_number: string; priority: "protect" | "can_wait"; reason: string }[];
+    projection?: StockProjection;
   } | null;
   options: MitigationOption[] | null;
   analysis: {
@@ -76,6 +80,17 @@ function Matrix({ entry, busy, onChoose }: {
         <p className="muted">
           From past decisions: {facts.policy_lessons.map((lesson) => lesson.statement).join(" ")}
         </p>
+      )}
+      <Projection projection={facts.projection} unit={unit} />
+      {facts.order_priority && facts.order_priority.length > 0 && (
+        <div>
+          <strong>Order priority from the agent</strong>
+          <ul>{facts.order_priority.map((order) => (
+            <li key={order.order_number}>
+              {order.order_number}: {order.priority === "protect" ? "protect" : "can wait"}. {order.reason}
+            </li>
+          ))}</ul>
+        </div>
       )}
       <div className="table-wrap">
       <table className="table-compact">

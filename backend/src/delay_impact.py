@@ -16,12 +16,15 @@ from sqlalchemy.orm import Session
 
 from agents.external_context.shipment_providers import SHIPMENT_PROVIDERS, aware_time
 from src.allocation_validation import latest_snapshot, max_age
+from src.forecast import enabled as forecast_enabled
 from src.integrations.business_central_reader import (
     DemandSnapshot, ItemStockView, OpenPurchaseOrders, PurchaseOrderLineView, SalesLineView,
 )
 from src.manifests import ManifestScope, current_manifests
 from src.models import ShipmentManifest, ShipmentManifestLine
 from src.netting import ZERO, Demand, dated, shortfalls
+from src.planning import merged_items
+from src.projection import project_item
 from src.transfer_advice import LocalShortage, advise
 
 DEFAULT_BUFFER_DAYS = 3
@@ -76,6 +79,8 @@ class ItemImpact(BaseModel):
     affected_sales: list[AffectedSale]
     local_shortages: list[LocalShortage] = []
     warnings: list[str]
+    # Day-by-day projected stock with the late dates applied; only with the demand forecast on.
+    projection: dict[str, Any] | None = None
 
 
 class SkippedLine(BaseModel):
@@ -211,6 +216,15 @@ def _supply(
     return _Supply(baseline, revised, late, warnings)
 
 
+def sales_demand(sales: list[SalesLineView], today: date) -> list[Demand]:
+    """Open sales lines in due-date order; overdue and undated ones are due today."""
+    return sorted(
+        Demand(max(dated(sale.shipment_date) or today, today), sale.order_number, sale.sequence,
+               sale.quantity - sale.shipped_quantity)
+        for sale in sales
+    )
+
+
 def _item_impact(
     item: ItemStockView, po_lines: list[tuple[str, PurchaseOrderLineView]], sales: list[SalesLineView],
     allocations: dict[str, list[_Allocation]], *, today: date, buffer_days: int,
@@ -218,15 +232,9 @@ def _item_impact(
     baseline, revised, late, warnings = _supply(po_lines, allocations, today=today, buffer_days=buffer_days)
     if not late:
         return None
-    demand = []
-    for sale in sales:
-        due = dated(sale.shipment_date)
-        if due is None:
-            warnings.add("Sales lines without a shipment date are treated as due today.")
-        demand.append(Demand(
-            max(due or today, today), sale.order_number, sale.sequence, sale.quantity - sale.shipped_quantity,
-        ))
-    demand.sort()
+    if any(dated(sale.shipment_date) is None for sale in sales):
+        warnings.add("Sales lines without a shipment date are treated as due today.")
+    demand = sales_demand(sales, today)
     everything = [line for _, line in po_lines] + sales
     if any(line.item_variant_id and line.item_variant_id.int for line in everything):
         warnings.add("Variants are netted together.")
@@ -306,6 +314,8 @@ def delay_impacts(
                 )
 
     stock = {item.number: item for item in demand.items}
+    forecasting = forecast_enabled()
+    planning = merged_items(demand.planning_rows) if forecasting else {}
     impacts = []
     for number in sorted({po_lines[line_id][1].item_number for line_id in allocations}):
         item_lines = [pair for pair in po_lines.values() if pair[1].item_number == number]
@@ -339,6 +349,11 @@ def delay_impacts(
                 safety_default=card.safety_stock if card else ZERO, today=now.date(),
             )
             impact.warnings = sorted({*impact.warnings, *notes})
+        if forecasting:
+            _, revised, _, _ = _supply(item_lines, allocations, today=now.date(), buffer_days=buffer_days)
+            impact.projection = project_item(
+                demand, item, planning.get(number), revised, sales_demand(sales, now.date()), today=now.date(),
+            )
         impacts.append(impact)
 
     def urgency(impact: ItemImpact) -> tuple[bool, date, str]:

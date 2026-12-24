@@ -1,11 +1,12 @@
 """Read-only Business Central purchase order access."""
 
 import json
+import logging
 import os
 import re
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
-from decimal import Decimal
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 from uuid import UUID
@@ -15,6 +16,8 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, Valida
 
 from agents.external_context.http_settings import tls_verify
 from agents.tools.business_central import API_HOST, SCOPE, TOKEN_URL
+
+logger = logging.getLogger(__name__)
 
 MAX_PAGES = 100
 MAX_ORDERS = 1000
@@ -26,6 +29,20 @@ SALES_LINE_FIELDS = (
     "documentId,sequence,lineType,lineObjectNumber,itemVariantId,locationId,"
     "unitOfMeasureCode,quantity,shippedQuantity,shipmentDate"
 )
+# Customer numbers only: names, addresses and contact details are deliberately not read.
+SALES_ORDER_FIELDS = (
+    "id,number,customerNumber,orderDate,requestedDeliveryDate,externalDocumentNumber,partialShipping"
+)
+
+
+def _history_weeks() -> int:
+    if os.getenv("DEMAND_FORECAST_ENABLED", "").strip().lower() != "true":
+        return 0
+    try:
+        weeks = int(os.getenv("FORECAST_HISTORY_WEEKS", "26"))
+    except ValueError:
+        return 26
+    return weeks if 4 <= weeks <= 104 else 26
 
 
 class BusinessCentralReadError(RuntimeError):
@@ -50,6 +67,9 @@ class BusinessCentralReadConfig:
     enabled: bool = False
     planning_api: bool = False
     location_planning: bool = False
+    order_details: bool = False
+    # Weeks of posted sales to read for the forecast; 0 reads none.
+    history_weeks: int = 0
 
     @classmethod
     def from_env(cls) -> "BusinessCentralReadConfig":
@@ -62,6 +82,9 @@ class BusinessCentralReadConfig:
             enabled=os.getenv("BC_READ_ENABLED", "").strip().lower() == "true",
             planning_api=os.getenv("BC_PLANNING_API_ENABLED", "").strip().lower() == "true",
             location_planning=os.getenv("BC_LOCATION_PLANNING_ENABLED", "").strip().lower() == "true",
+            # Customer priority and order comments are only needed for order priority.
+            order_details=os.getenv("ORDER_PRIORITY_ENABLED", "").strip().lower() == "true",
+            history_weeks=_history_weeks(),
         )
 
     def validate(self) -> None:
@@ -150,12 +173,18 @@ class _Item(BaseModel):
     inventory: Decimal
     base_unit: str | None = Field(default=None, alias="baseUnitOfMeasureCode")
     blocked: StrictBool = False
+    display_name: str | None = Field(default=None, alias="displayName")
 
 
 class _SalesOrder(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
     id: UUID
     number: str = Field(min_length=1)
+    customer_number: str | None = Field(default=None, alias="customerNumber")
+    order_date: date | None = Field(default=None, alias="orderDate")
+    requested_delivery_date: date | None = Field(default=None, alias="requestedDeliveryDate")
+    external_document_number: str | None = Field(default=None, alias="externalDocumentNumber")
+    partial_shipping: bool | None = Field(default=None, alias="partialShipping")
 
 
 class _SalesLine(BaseModel):
@@ -176,6 +205,7 @@ class ItemStockView(BaseModel):
     inventory: Decimal
     base_unit: str | None
     blocked: bool = False
+    display_name: str | None = None
 
 
 class SalesLineView(BaseModel):
@@ -188,6 +218,12 @@ class SalesLineView(BaseModel):
     quantity: Decimal
     shipped_quantity: Decimal
     shipment_date: date | None
+    # From the order header; None in snapshots saved before these were read.
+    customer_number: str | None = None
+    order_date: date | None = None
+    requested_delivery_date: date | None = None
+    external_document_number: str | None = None
+    partial_shipping: bool | None = None
 
 
 class PlanningRowView(BaseModel):
@@ -257,6 +293,16 @@ class LocationSnapshot(BaseModel):
     routes: list[TransferRouteView]
 
 
+class WeeklySalesView(BaseModel):
+    """Net posted sales of one item at one location in the week starting on a Monday."""
+
+    item_number: str
+    # "" where the entry has no location or the history came without locations.
+    location_code: str
+    week_start: date
+    quantity: Decimal
+
+
 class DemandSnapshot(BaseModel):
     """Company-wide stock, unshipped sales and unreleased purchases for the requested items."""
 
@@ -268,6 +314,15 @@ class DemandSnapshot(BaseModel):
     planning_rows: list[PlanningRowView] | None = None
     locations: LocationSnapshot | None = None
     locations_error: str | None = None
+    # From extension 1.4, for order priority.
+    customer_priorities: dict[str, int] = Field(default_factory=dict)
+    order_comments: dict[str, list[str]] = Field(default_factory=dict)
+    order_details_error: str | None = None
+    # Posted sales history for the forecast, from the first Monday of the window.
+    weekly_sales: list[WeeklySalesView] = Field(default_factory=list)
+    history_start: date | None = None
+    history_by_location: bool = False
+    history_error: str | None = None
 
 
 class OpenPurchaseOrders(BaseModel):
@@ -366,12 +421,15 @@ class BusinessCentralReadClient:
 
     def _pages(
         self, path: str, token: str, *, fields: str | None, base: str | None = None, expand: str | None = None,
+        where: str | None = None,
     ) -> list[dict[str, Any]]:
         initial_url = f"{base or self.config.company_url}/{path}"
         expected = urlsplit(initial_url)
         first = httpx.URL(initial_url)
         if fields:
             first = first.copy_add_param("$select", fields)
+        if where:
+            first = first.copy_add_param("$filter", where)
         url = str(first.copy_add_param("$expand", expand) if expand else first)
         visited: set[str] = set()
         rows: list[dict[str, Any]] = []
@@ -469,7 +527,9 @@ class BusinessCentralReadClient:
             item_numbers = item_numbers | {row.number for row in planning_rows or []}
             items = [
                 _Item.model_validate(raw)
-                for raw in self._pages("items", token, fields="number,inventory,baseUnitOfMeasureCode,blocked")
+                for raw in self._pages(
+                    "items", token, fields="number,displayName,inventory,baseUnitOfMeasureCode,blocked",
+                )
                 if raw.get("number") in item_numbers
             ]
             unreleased_receipts = []
@@ -489,7 +549,8 @@ class BusinessCentralReadClient:
                     if line.item_number in item_numbers and line.quantity > line.received_quantity
                 )
             headers = self._pages(
-                "salesOrders", token, fields="id,number", expand=f"salesOrderLines($select={SALES_LINE_FIELDS})",
+                "salesOrders", token, fields=SALES_ORDER_FIELDS,
+                expand=f"salesOrderLines($select={SALES_LINE_FIELDS})",
             )
             orders = [(_SalesOrder.model_validate(raw), raw) for raw in headers]
             if len(orders) > MAX_ORDERS:
@@ -505,6 +566,7 @@ class BusinessCentralReadClient:
                     if line.quantity > line.shipped_quantity:
                         sales_lines.append(SalesLineView(
                             order_number=order.number, **line.model_dump(exclude={"document_id"}),
+                            **order.model_dump(exclude={"id", "number"}),
                         ))
         except ValidationError as error:
             raise BusinessCentralReadError("Business Central returned invalid stock or sales data") from error
@@ -515,11 +577,88 @@ class BusinessCentralReadClient:
             except BusinessCentralReadError as error:
                 # Location data only adds advice, so its absence must not stop planning.
                 locations_error = str(error)
+        priorities, comments, details_error = {}, {}, None
+        if self.config.order_details and self.config.planning_api:
+            try:
+                priorities, comments = self._order_details(token, sales_lines)
+            except BusinessCentralReadError as error:
+                # Priority is advice too, for example before extension 1.4 is published.
+                details_error = str(error)
+        weekly, start, by_location, history_error = [], None, False, None
+        if self.config.history_weeks:
+            try:
+                weekly, start, by_location = self._sales_history(token, item_numbers, datetime.now(timezone.utc).date())
+            except BusinessCentralReadError as error:
+                # Without history the forecast is simply not made.
+                history_error = str(error)
         return DemandSnapshot(
             items=[ItemStockView(**item.model_dump()) for item in items], sales_lines=sales_lines,
             requested_items=sorted(item_numbers), unreleased_receipts=unreleased_receipts,
             planning_rows=planning_rows, locations=locations, locations_error=locations_error,
+            customer_priorities=priorities, order_comments=comments, order_details_error=details_error,
+            weekly_sales=weekly, history_start=start, history_by_location=by_location, history_error=history_error,
         )
+
+    def _sales_history(
+        self, token: str, item_numbers: set[str], today: date,
+    ) -> tuple[list[WeeklySalesView], date, bool]:
+        """Net weekly sales: by location from extension 1.5, else company-wide from the item ledger."""
+        monday = today - timedelta(days=today.weekday())
+        start = monday - timedelta(weeks=self.config.history_weeks)
+        rows, by_location = None, False
+        if self.config.planning_api:
+            try:
+                rows = self._pages(
+                    "itemSalesHistory", token, fields="itemNumber,locationCode,postingDate,quantity",
+                    base=self.config.planning_url, where=f"postingDate ge {start.isoformat()}",
+                )
+                by_location = True
+            except BusinessCentralReadError as error:
+                logger.warning("Sales history by location is not available (extension 1.5): %s", error)
+        if rows is None:
+            rows = self._pages(
+                "itemLedgerEntries", token, fields="itemNumber,entryType,postingDate,quantity",
+                where=f"entryType eq 'Sale' and postingDate ge {start.isoformat()}",
+            )
+        totals: dict[tuple[str, str, date], Decimal] = {}
+        try:
+            for row in rows:
+                if row["itemNumber"] not in item_numbers or row.get("entryType", "Sale") != "Sale":
+                    continue
+                day = date.fromisoformat(str(row["postingDate"]))
+                key = (row["itemNumber"], str(row.get("locationCode") or ""), day - timedelta(days=day.weekday()))
+                # Sales are negative in the ledger; returns net them off.
+                totals[key] = totals.get(key, Decimal(0)) - Decimal(str(row["quantity"]))
+        except (KeyError, TypeError, ValueError, InvalidOperation) as error:
+            raise BusinessCentralReadError("Business Central returned invalid sales history") from error
+        weekly = [
+            WeeklySalesView(item_number=item, location_code=location, week_start=week, quantity=quantity)
+            for (item, location, week), quantity in sorted(totals.items())
+        ]
+        return weekly, start, by_location
+
+    def _order_details(
+        self, token: str, sales_lines: list[SalesLineView],
+    ) -> tuple[dict[str, int], dict[str, list[str]]]:
+        """Customer priority and order comments for the orders in the snapshot, from extension 1.4."""
+        customers = {line.customer_number for line in sales_lines}
+        orders = {line.order_number for line in sales_lines}
+
+        def page(path: str) -> list[dict[str, Any]]:
+            return self._pages(path, token, fields=None, base=self.config.planning_url)
+
+        try:
+            priorities = {
+                str(row["customerNumber"]): int(row["priority"])
+                for row in page("customerPriorities") if row["customerNumber"] in customers
+            }
+            comments: dict[str, list[str]] = {}
+            for row in sorted(page("salesOrderComments"), key=lambda row: (row["orderNumber"], row["lineNumber"])):
+                if row["orderNumber"] in orders and str(row["comment"]).strip():
+                    comments.setdefault(row["orderNumber"], []).append(str(row["comment"]).strip())
+        except (KeyError, TypeError, ValueError) as error:
+            raise BusinessCentralReadError("Business Central returned invalid order detail data") from error
+        return priorities, comments
 
     def list_draft_orders(self) -> list[DraftOrderView]:
         """Unreleased purchase orders with something still to receive."""

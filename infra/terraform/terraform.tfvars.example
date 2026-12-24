@@ -49,6 +49,17 @@ postgres_admin_username = "supplyadmin"
 # Read supplier replies from a purchasing mailbox and draft counter-offers.
 # negotiation_mail = { mailbox = "purchasing@example.com", tenant_id = "<tenant>", client_id = "<app>", secret_name = "graph-client-secret" }
 # negotiation_send_enabled = false
+# Flag duplicate and unusually large sales orders before proposing replenishment.
+# demand_triage_enabled = false
+# Mark which sales orders to protect in a delay (publish the AL extension 1.4 for
+# customer priority and order comments), and explain shortages on cards and proposals.
+# order_priority_enabled = false
+# stockout_brief_enabled = false
+# Forecast from posted sales and project stock day by day (publish the AL
+# extension 1.5 for forecasts by location). Changes proposal quantities.
+# demand_forecast_enabled = false
+# Evidence-backed forecast increases that an approver can include.
+# demand_scenarios_enabled = false
 # Daily check for stale drafts, failed manifest lines and stuck operations (publish
 # the AL extension 1.3 for unit conversions).
 # hygiene_enabled = false

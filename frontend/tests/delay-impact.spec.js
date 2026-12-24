@@ -29,6 +29,12 @@ test("delay impact shows affected orders and says what was not assessed", async 
           suggestions: [{ from_location: "OST", quantity: "80", transit_days: 3, arrives: "2026-12-05", in_time: true }],
         }],
         warnings: [],
+        projection: {
+          horizon_days: 14, weekly_forecast: "20", safety_stock: "50", below_safety_from: "2026-12-10",
+          stockout_from: "2026-12-12", recovers_on: "2026-12-23", bridge_quantity: "180",
+          trajectory: "temporary_bridge_gap",
+          weeks: [{ start: "2026-12-03", receipts: "0", orders: "130", forecast: "0", lowest: "-30", end: "-30" }],
+        },
       }],
       skipped: [{ po_number: "PO-2026-1045", po_line_no: 10000, item_number: "SKU-9912", reason: "no_current_eta" }],
       caveats: ["Stock is company-wide."],
@@ -43,6 +49,12 @@ test("delay impact shows affected orders and says what was not assessed", async 
   await expect(page.getByText("1 manifest line(s) could not be assessed.")).toBeVisible();
   await expect(page.getByText("Consider a transfer of 80 PCS from OST: 3 day(s), arrives 2026-12-05")).toBeVisible();
   await expect(page.getByText("10 PCS cannot be covered from spare stock at another location.")).toBeVisible();
+  await expect(page.getByText(
+    "below safety stock from 2026-12-10, out of stock from 2026-12-12; short by up to 180 PCS. "
+    + "A temporary gap: it recovers on 2026-12-23",
+  )).toBeVisible();
+  await page.getByText("By week, over 14 days").click();
+  await expect(page.getByRole("row", { name: "2026-12-03 0 130 0 -30 -30" })).toBeVisible();
   if (process.env.SCREENSHOT_PATH) {
     await page.getByRole("button", { name: "Check delay impact" }).locator("xpath=ancestor::section")
       .screenshot({ path: process.env.SCREENSHOT_PATH });

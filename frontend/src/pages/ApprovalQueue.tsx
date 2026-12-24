@@ -5,7 +5,7 @@ import { ApprovalTable } from "../components/ApprovalTable";
 import { NegotiationDesk } from "../components/NegotiationDesk";
 import { VendorConfirmation } from "../components/VendorConfirmation";
 import { useApprovals } from "../hooks/useApprovals";
-import type { Approval, DispatchTarget, PurchaseOrderDispatch } from "../types";
+import type { Approval, DispatchTarget, PurchaseOrderDispatch, QuantityChoice } from "../types";
 
 const attemptedKey = "inventarmind-sandbox-dispatch-attempts";
 
@@ -62,7 +62,9 @@ export function ApprovalQueue({ account }: ApprovalQueueProps) {
     return () => { active = false; };
   }, [account]);
 
-  async function decide(id: string, decision: "approved" | "rejected") {
+  async function decide(
+    id: string, decision: "approved" | "rejected", quantity?: QuantityChoice, includeIncrease?: boolean,
+  ) {
     let notes: string | null = "";
     if (decision === "rejected" && target?.policy_memory) {
       notes = window.prompt(
@@ -76,7 +78,10 @@ export function ApprovalQueue({ account }: ApprovalQueueProps) {
     try {
       await apiRequest(`/api/approvals/${id}/decision`, account, {
         method: "POST",
-        body: JSON.stringify({ decision, ...(notes.trim() && { notes: notes.trim() }) }),
+        body: JSON.stringify({
+          decision, ...(notes.trim() && { notes: notes.trim() }), ...(quantity && { quantity_choice: quantity }),
+          ...(includeIncrease && decision === "approved" && { include_forecast_increase: true }),
+        }),
       });
       setNotice(`Proposal ${decision}.`);
       await refresh();
@@ -236,7 +241,8 @@ export function ApprovalQueue({ account }: ApprovalQueueProps) {
             confirmationPanel={target?.vendor_confirmation
               ? (approval) => <VendorConfirmation approval={approval} account={account} onChecked={refresh} />
               : undefined}
-            onDecision={(approval, decision) => void decide(approval.id, decision)}
+            onDecision={(approval, decision, quantity, includeIncrease) =>
+              void decide(approval.id, decision, quantity, includeIncrease)}
             onDispatch={(approval) => void dispatch(approval)}
             onReconcile={(approval) => void reconcile(approval)}
             onRecover={(approval) => void recover(approval)} />

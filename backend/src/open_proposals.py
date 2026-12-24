@@ -61,10 +61,22 @@ def find_open_proposal(
     return None
 
 
-def recently_rejected(db: Session, sku: str, days: int) -> bool:
+def rejection_signature(payload: dict) -> str | None:
+    """What a rejection was about, if it stops applying once that changes: flagged orders or a scenario only."""
+    check = (payload.get("demand_check") or {}).get("signature")
+    scenario = payload.get("scenario") or {}
+    only = scenario.get("signature") if scenario.get("only_scenario") else None
+    return f"{check or ''}|{only or ''}" if check or only else None
+
+
+def recently_rejected(db: Session, sku: str, days: int, signature: str | None = None) -> bool:
     cutoff = datetime.now(timezone.utc) - timedelta(days=days)
     for approval in db.scalars(select(Approval).where(Approval.status == "rejected")):
         rejected_at = approval.payload.get("rejected_at")
+        rejected_for = rejection_signature(approval.payload)
+        # A rejection of flagged orders or a scenario stops applying once those change.
+        if rejected_for and rejected_for != signature:
+            continue
         if (
             approval.payload.get("sku") == sku and not approval.payload.get("sandbox_test")
             and rejected_at and datetime.fromisoformat(rejected_at) > cutoff
