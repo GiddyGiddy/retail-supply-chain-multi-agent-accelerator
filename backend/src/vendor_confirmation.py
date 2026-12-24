@@ -40,6 +40,41 @@ def _date(value: date | None) -> date | None:
     return None if value is None or value.year == 1 else value
 
 
+def material_changes(
+    order: PurchaseOrderDetail, extraction: Extraction, result: dict[str, Any], *, sku: str, currency: str,
+    requested_date: date | None,
+) -> dict[str, Any] | None:
+    """The changes that need a trade-off decision: less quantity, a higher price or a later date."""
+    lines = [line for line in order.lines if line.item_number == sku]
+    if not lines:
+        return None
+    line = lines[0]
+    differs = {finding["field"] for finding in result["findings"] if finding["level"] == "differs"}
+    values = extraction.values
+    planned = _date(line.expected_receipt_date) or _date(order.requested_date) or requested_date
+    facts: dict[str, Any] = {
+        "po_number": order.number, "ordered_quantity": _number(line.quantity),
+        "unit_price": _number(line.unit_cost), "currency": currency,
+        "planned_date": planned.isoformat() if planned else None,
+    }
+    changes = []
+    if "quantity" in differs and values["quantity"].value < line.quantity:
+        changes.append("partial_quantity")
+        facts["confirmed_quantity"] = _number(values["quantity"].value)
+    if "unit_price" in differs:
+        unit_price = values["unit_price"].value / values["unit_price"].per
+        if unit_price > line.unit_cost + PRICE_TOLERANCE:
+            changes.append("price_hike")
+            facts["confirmed_unit_price"] = _number(round(unit_price, 5))
+    later = next((name for name in ("delivery_date", "shipping_date") if name in differs), None)
+    if later:
+        changes.append("later_date")
+        # A shipping date is the earliest the goods could arrive.
+        facts["confirmed_date"] = values[later].value.isoformat()
+        facts["confirmed_date_is"] = "delivery" if later == "delivery_date" else "shipping"
+    return {**facts, "changes": changes} if changes else None
+
+
 def compare(
     order: PurchaseOrderDetail, extraction: Extraction, *, sku: str, currency: str,
     requested_date: date | None,

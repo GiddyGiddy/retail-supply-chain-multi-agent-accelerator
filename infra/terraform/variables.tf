@@ -182,6 +182,12 @@ variable "vendor_confirmation_enabled" {
   default     = false
 }
 
+variable "exception_strategy_enabled" {
+  description = "Rank mitigation options for delay, supplier confirmation and demand spike exceptions. Stock, order and vendor figures are sent to the model service."
+  type        = bool
+  default     = false
+}
+
 variable "packing_list_extraction_enabled" {
   description = "Allow approvers to draft manifest rows from a supplier's packing list. The document text is sent to the model service."
   type        = bool

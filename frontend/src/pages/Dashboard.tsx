@@ -4,6 +4,7 @@ import { apiRequest } from "../api";
 import { AgentStatus } from "../components/AgentStatus";
 import { DecisionCards } from "../components/DecisionCards";
 import { DelayImpacts } from "../components/DelayImpacts";
+import { ExceptionStrategies } from "../components/ExceptionStrategies";
 import { Replenishment } from "../components/Replenishment";
 import { SandboxPurchaseOrders } from "../components/SandboxPurchaseOrders";
 import { useApprovals } from "../hooks/useApprovals";
@@ -109,6 +110,7 @@ export function Dashboard({ account }: DashboardProps) {
       <AgentStatus apiOnline={apiOnline} account={account} />
       <SandboxPurchaseOrders account={account} />
       <DelayImpacts account={account} />
+      <ExceptionStrategies account={account} onProposal={() => void refresh()} />
       <DecisionCards account={account} onProposal={() => void refresh()} />
       <Replenishment account={account} onEvaluated={() => void refresh()} />
       <section className="card">

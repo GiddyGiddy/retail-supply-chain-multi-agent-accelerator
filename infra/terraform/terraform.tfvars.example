@@ -42,6 +42,8 @@ postgres_admin_username = "supplyadmin"
 # azure_openai_enabled = false
 # Check pasted supplier confirmations against the draft order (text goes to the model service).
 # vendor_confirmation_enabled = false
+# Ranked trade-off options for delay, supplier confirmation and demand spike exceptions.
+# exception_strategy_enabled = false
 # Draft manifest rows from a supplier's packing list (document text goes to the model service).
 # packing_list_extraction_enabled = false
 # Stock by location for transfer advice (publish the AL extension 1.1 first).

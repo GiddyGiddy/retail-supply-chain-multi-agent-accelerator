@@ -28,7 +28,10 @@ AGENT_CATALOG: list[AgentProfile] = [
         "uses_llm": True,
         "llm_mode": "always",
         "technology": "LLM reasoning (planning) with deterministic fallback",
-        "responsibility": "Decomposes the objective, routes tasks and recovers from node failures.",
+        "responsibility": (
+            "Decomposes the objective, routes tasks and recovers from node failures. As Exception and "
+            "Trade-Off Strategist it ranks mitigation options for live delay, supplier and demand exceptions."
+        ),
     },
     {
         "id": "demand_inventory",

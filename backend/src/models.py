@@ -56,6 +56,36 @@ class DecisionCard(Base):
     approval_id: Mapped[str | None] = mapped_column(ForeignKey("approvals.id"), nullable=True)
 
 
+class ExceptionCase(Base):
+    """A complex exception, the strategist's ranked options for it and what a person chose."""
+
+    __tablename__ = "exception_cases"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    # One exception keeps its key across runs, e.g. "delay:SKU-1".
+    key: Mapped[str] = mapped_column(String(200), nullable=False, index=True)
+    kind: Mapped[str] = mapped_column(String(30), nullable=False)
+    item_number: Mapped[str] = mapped_column(String(100), nullable=False)
+    # queued, analyzing, open, decided, withdrawn (gone), expired (too old)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="queued", index=True)
+    trigger: Mapped[dict] = mapped_column(JSON, nullable=False)
+    signature: Mapped[str] = mapped_column(String(64), nullable=False)
+    facts: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    options: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    analysis: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    version: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    choice: Mapped[str | None] = mapped_column(String(1), nullable=True)
+    decided_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    approval_id: Mapped[str | None] = mapped_column(ForeignKey("approvals.id"), nullable=True)
+
+
 class VendorConfirmationCheck(Base):
     """What a supplier confirmed compared with the draft order. The pasted text is not stored."""
 

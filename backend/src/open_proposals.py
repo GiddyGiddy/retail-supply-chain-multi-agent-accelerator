@@ -35,7 +35,9 @@ def _is_open(approval: Approval) -> bool:
     return arrival is not None and arrival >= date.today()
 
 
-def find_open_proposal(db: Session, sku: str, warehouse_id: str | None = None) -> Approval | None:
+def find_open_proposal(
+    db: Session, sku: str, warehouse_id: str | None = None, *, exclude: str | None = None,
+) -> Approval | None:
     """With no warehouse, any open proposal for the SKU counts, except fixed sandbox tests."""
     approvals = db.scalars(
         select(Approval)
@@ -46,7 +48,8 @@ def find_open_proposal(db: Session, sku: str, warehouse_id: str | None = None) -
     for approval in approvals:
         payload = approval.payload
         if (
-            payload.get("sku") == sku
+            approval.id != exclude
+            and payload.get("sku") == sku
             and (payload.get("warehouse_id") == warehouse_id if warehouse_id is not None
                  else not payload.get("sandbox_test"))
             and (payload.get("reorder_quantity") or 0) > 0

@@ -44,7 +44,7 @@ def _number(value: Decimal) -> str:
     return f"{value.normalize():f}"
 
 
-def _planning_items(db: Session, scope: ManifestScope) -> tuple[dict[str, PlanningItem], str]:
+def planning_items(db: Session, scope: ManifestScope) -> tuple[dict[str, PlanningItem], str]:
     """Vendor data with the same precedence as replenishment: planning file, then item card."""
     saved = latest_snapshot(db, scope)
     snapshot = OpenPurchaseOrders.model_validate(saved.snapshot) if saved else None
@@ -54,7 +54,7 @@ def _planning_items(db: Session, scope: ManifestScope) -> tuple[dict[str, Planni
         try:
             items.update({item.sku: item for item in load_planning().items})
         except PlanningError as error:
-            logger.warning("Decision cards ignore the planning file: %s", error)
+            logger.warning("The planning file is ignored for delay and exception options: %s", error)
     return items, saved.id if saved else ""
 
 
@@ -113,7 +113,7 @@ def _version(content: dict[str, Any]) -> str:
     return hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()
 
 
-def _expiry(impact: ItemImpact, context: dict[str, Any], first_short: str, now: datetime) -> datetime:
+def delay_expiry(impact: ItemImpact, context: dict[str, Any], first_short: str, now: datetime) -> datetime:
     """The earliest moment at which some of the card's facts stop being true."""
     expiries = shipment_expiries(context)
     moments = [
@@ -125,7 +125,7 @@ def _expiry(impact: ItemImpact, context: dict[str, Any], first_short: str, now: 
     return min(moments)
 
 
-def _worse(content: dict[str, Any], decided: dict[str, Any]) -> bool:
+def shortage_worse(content: dict[str, Any], decided: dict[str, Any]) -> bool:
     return (
         Decimal(content["short_quantity"]) > Decimal(decided["short_quantity"])
         or content["first_short_date"] < decided["first_short_date"]
@@ -156,42 +156,51 @@ def refresh(db: Session, scope: ManifestScope, context: dict[str, Any], *, now: 
             elif card.status == "decided":
                 card.status = "closed"
 
-    planning, _ = _planning_items(db, scope)
+    planning, _ = planning_items(db, scope)
     for number, impact in shortages.items():
         content = build_content(impact, planning.get(number), now.date())
-        expires = _expiry(impact, context, content["first_short_date"], now)
+        expires = delay_expiry(impact, context, content["first_short_date"], now)
         current = next((card for card in live if card.item_number == number and card.status == "open"), None)
         if current is not None:
             current.content, current.version, current.expires_at = content, _version(content), expires
             continue
         decided = [card for card in live if card.item_number == number and card.status == "decided"]
-        if decided and not _worse(content, decided[-1].content):
+        if decided and not shortage_worse(content, decided[-1].content):
             continue
         if expires > now:
             db.add(DecisionCard(item_number=number, content=content, version=_version(content), expires_at=expires))
     db.commit()
 
 
-def _proposal(card: DecisionCard, snapshot_id: str) -> Approval:
-    buy, sku, unit = card.content["buy"], card.item_number, card.content["unit"]
+def purchase_proposal(
+    sku: str, unit: str, buy: dict[str, Any], *, title: str, reason: str, snapshot_id: str,
+    extra: dict[str, Any],
+) -> Approval:
+    """A pending vendor proposal for figures a person chose; it still needs approval."""
     state = {
         "sku": sku, "reorder_quantity": buy["quantity"], "unit_cost": buy["unit_cost"],
         "selected_vendor_id": buy["vendor_id"], "warehouse_id": None, "cost_currency": buy["currency"],
         "unit_of_measure": unit, "sourcing_analysis": {"selected": {"lead_time_days": buy["lead_time_days"]}},
     }
     po = build_po_draft(state)
-    title = f"Delay cover: {sku}"
-    summary = (
-        f"Buy {buy['quantity']} {unit} from {buy['vendor_id']} ({buy['currency']} {po.total_amount:.2f}), chosen on a "
-        f"delay decision card: short {card.content['short_quantity']} from {card.content['first_short_date']}. "
-        "The delayed order still arrives."
-    )
+    summary = f"Buy {buy['quantity']} {unit} from {buy['vendor_id']} ({buy['currency']} {po.total_amount:.2f}), {reason}"
     return Approval(title=title, summary=summary, status="pending", payload={
         **state, "warehouse_id": "", "sourcing_strategy": "VENDOR_PO", "po_draft": po.model_dump(mode="json"),
         "total_estimated_cost": po.total_amount, "escalated_review": buy["over_limit"],
         "po_lifecycle_status": "PENDING_APPROVAL", "requires_human_approval": True, "title": title,
-        "summary": summary, "planning_snapshot_id": snapshot_id, "decision_card_id": card.id,
+        "summary": summary, "planning_snapshot_id": snapshot_id, **extra,
     })
+
+
+def _proposal(card: DecisionCard, snapshot_id: str) -> Approval:
+    return purchase_proposal(
+        card.item_number, card.content["unit"], card.content["buy"], title=f"Delay cover: {card.item_number}",
+        reason=(
+            f"chosen on a delay decision card: short {card.content['short_quantity']} "
+            f"from {card.content['first_short_date']}. The delayed order still arrives."
+        ),
+        snapshot_id=snapshot_id, extra={"decision_card_id": card.id},
+    )
 
 
 def decide(
@@ -236,7 +245,7 @@ def decide(
             raise HTTPException(
                 status_code=409, detail="A proposal for this item is already open. See the approval queue.",
             )
-        approval = _proposal(card, _planning_items(db, scope)[1])
+        approval = _proposal(card, planning_items(db, scope)[1])
         db.add(approval)
         db.flush()
         db.execute(update(DecisionCard).where(DecisionCard.id == card_id).values(approval_id=approval.id))

@@ -35,6 +35,10 @@ from src.decision_cards import decide, decision_card_loop, list_cards, refresh a
 from src.database import Base, SessionLocal, engine, get_db
 from src.delay_impact import DelayImpactReport, delay_impacts
 from src.event_bus import event_bus
+from src.exception_strategy import (
+    decide as decide_exception, detect_delays, detect_demand_spikes, enabled as exception_strategy_enabled,
+    exception_loop, list_cases, record_confirmation,
+)
 from src.external_context import get_latest as latest_external_context, scheduler as external_context_scheduler
 from src.integrations.business_central_reader import (
     BusinessCentralReadClient, BusinessCentralReadConfig, BusinessCentralReadConfigError,
@@ -46,7 +50,7 @@ from src.manifests import (
 )
 from src.models import (
     Approval, BusinessCentralOrderSnapshot, ExternalContextReport, PurchaseOrderDispatch, ReplenishmentRun,
-    ShipmentManifestLine as ManifestLine, VendorConfirmationCheck, DecisionCard,
+    ShipmentManifestLine as ManifestLine, VendorConfirmationCheck, DecisionCard, ExceptionCase,
 )
 from src.open_proposals import find_open_proposal, lock_item_location
 from src.planning import PlanningError, load_planning, planning_path
@@ -68,10 +72,10 @@ from src.schemas import (
     AgentInfo, AgentRunRequest, AgentRunResponse, ApprovalDecision, ApprovalResponse, ApprovedExternalReport,
     PurchaseOrderDispatchResponse, PurchaseOrderReconciliationRequest, PurchaseOrderDraftRecoveryRequest,
     VendorConfirmationRequest, VendorConfirmationResponse, PackingListDraft, PackingListRequest,
-    DecisionCardResponse, DecisionRequest,
+    DecisionCardResponse, DecisionRequest, ExceptionCaseResponse, ExceptionDecisionRequest,
 )
 from src.packing_list import draft_manifest, pdf_text
-from src.vendor_confirmation import compare
+from src.vendor_confirmation import compare, material_changes
 
 logger = logging.getLogger(__name__)
 
@@ -148,6 +152,7 @@ async def lifespan(_: FastAPI):
         asyncio.create_task(trigger_loop(_triggered_replenishment)),
         asyncio.create_task(carrier_eta_loop(SessionLocal)),
         asyncio.create_task(decision_card_loop(SessionLocal)),
+        asyncio.create_task(exception_loop(SessionLocal, _sync_snapshot)),
     ]
     try:
         yield
@@ -208,9 +213,12 @@ def _read_sandbox_open_purchase_orders(config: BusinessCentralReadConfig) -> Ope
         raise HTTPException(status_code=502, detail=str(error)) from error
 
 
-def _with_demand(config: BusinessCentralReadConfig, result: OpenPurchaseOrders) -> OpenPurchaseOrders:
+def _with_demand(
+    config: BusinessCentralReadConfig, result: OpenPurchaseOrders, extra_items: set[str] | None = None,
+) -> OpenPurchaseOrders:
     """Add stock and demand for open PO and planned items; a failure here never hides the PO lines."""
     items = {line.item_number for order in result.orders for line in order.lines} | planned_skus()
+    items |= extra_items or set()
     if not items and not config.planning_api:
         return result.model_copy(update={"demand": DemandSnapshot(items=[], sales_lines=[])})
     try:
@@ -236,9 +244,9 @@ def sync_sandbox_purchase_orders(
     return _sync_snapshot(db)
 
 
-def _sync_snapshot(db: Session) -> SyncedPurchaseOrders:
+def _sync_snapshot(db: Session, extra_items: set[str] | None = None) -> SyncedPurchaseOrders:
     config = BusinessCentralReadConfig.from_env()
-    result = _with_demand(config, _read_sandbox_open_purchase_orders(config))
+    result = _with_demand(config, _read_sandbox_open_purchase_orders(config), extra_items)
     snapshot = BusinessCentralOrderSnapshot(
         tenant_id=str(UUID(config.tenant_id)), environment=config.environment,
         company_id=str(result.company_id), fetched_at=result.fetched_at,
@@ -493,12 +501,21 @@ def list_delay_impacts(
 ) -> DelayImpactReport:
     """Read saved BC, manifest and tracking data only; no provider or ERP call is made."""
     try:
-        return delay_impacts(db, manifest_scope_from_env(), latest_external_context(db))
+        scope = manifest_scope_from_env()
+        context = latest_external_context(db)
+        report = delay_impacts(db, scope, context)
     except ManifestConfigError as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
     except SQLAlchemyError as error:
         logger.error("Could not assess shipment delay impact")
         raise HTTPException(status_code=503, detail="Could not assess delay impact") from error
+    if exception_strategy_enabled():
+        try:
+            detect_delays(db, scope, context, report=report)
+        except SQLAlchemyError:
+            db.rollback()
+            logger.exception("Could not raise delay exceptions")
+    return report
 
 
 def _evaluate_replenishment(db: Session) -> ReplenishmentReport:
@@ -513,12 +530,25 @@ def _sync_and_evaluate(db: Session) -> ReplenishmentReport:
     return _evaluate_replenishment(db)
 
 
+def _sync_evaluate_and_check_spikes(db: Session) -> ReplenishmentReport:
+    """For Business Central changes: replenish, then look for a demand spike since the previous snapshot."""
+    previous = latest_snapshot(db, manifest_scope_from_env()) if exception_strategy_enabled() else None
+    report = _sync_and_evaluate(db)
+    if exception_strategy_enabled() and report.status == "ok":
+        try:
+            detect_demand_spikes(db, manifest_scope_from_env(), previous, latest_external_context(db))
+        except (ManifestConfigError, SQLAlchemyError):
+            db.rollback()
+            logger.exception("Could not look for demand spikes")
+    return report
+
+
 def _scheduled_replenishment() -> None:
     run_scheduled(SessionLocal, _sync_and_evaluate)
 
 
 def _triggered_replenishment() -> bool:
-    return run_triggered(SessionLocal, _sync_and_evaluate)
+    return run_triggered(SessionLocal, _sync_evaluate_and_check_spikes)
 
 
 MAX_WEBHOOK_BYTES = 1_000_000
@@ -747,18 +777,53 @@ def check_vendor_confirmation(
         logger.warning("Vendor confirmation extraction failed: %s", type(error).__name__)
         raise HTTPException(status_code=502, detail="The model request failed or returned unusable data") from error
     requested = (payload.get("po_draft") or {}).get("requested_delivery_date")
-    check = VendorConfirmationCheck(
-        approval_id=approval.id, checked_by=user.subject,
-        result=compare(
-            order, extraction, sku=payload["sku"],
-            currency=order.currency_code or os.getenv("BC_LOCAL_CURRENCY", "") or payload["cost_currency"],
-            requested_date=date.fromisoformat(requested) if requested else None,
-        ),
-    )
+    currency = order.currency_code or os.getenv("BC_LOCAL_CURRENCY", "") or payload["cost_currency"]
+    requested_date = date.fromisoformat(requested) if requested else None
+    result = compare(order, extraction, sku=payload["sku"], currency=currency, requested_date=requested_date)
+    check = VendorConfirmationCheck(approval_id=approval.id, checked_by=user.subject, result=result)
     db.add(check)
     db.commit()
     db.refresh(check)
+    if exception_strategy_enabled():
+        changes = material_changes(
+            order, extraction, result, sku=payload["sku"], currency=currency, requested_date=requested_date,
+        )
+        try:
+            record_confirmation(db, approval.id, payload["sku"], payload.get("selected_vendor_id"), changes)
+        except SQLAlchemyError:
+            # The check itself is saved; only the trade-off analysis is missing.
+            db.rollback()
+            logger.exception("Could not raise a vendor confirmation exception")
+            db.refresh(check)
     return check
+
+
+@app.get("/api/exceptions", response_model=list[ExceptionCaseResponse])
+def get_exceptions(
+    _: Annotated[CurrentUser, Depends(require_approval_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> list[ExceptionCase]:
+    return list_cases(db)
+
+
+@app.post("/api/exceptions/{case_id}/decision", response_model=ExceptionCaseResponse)
+def decide_exception_case(
+    case_id: str,
+    request: ExceptionDecisionRequest,
+    user: Annotated[CurrentUser, Depends(require_approval_user)],
+    db: Annotated[Session, Depends(get_db)],
+) -> ExceptionCase:
+    try:
+        return decide_exception(
+            db, manifest_scope_from_env(), case_id, request.option, request.version, user.subject,
+            context=latest_external_context(db),
+        )
+    except ManifestConfigError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except SQLAlchemyError as error:
+        db.rollback()
+        logger.error("Could not save the exception decision")
+        raise HTTPException(status_code=503, detail="Could not save the decision") from error
 
 
 @app.get("/api/sandbox/proposals/status")

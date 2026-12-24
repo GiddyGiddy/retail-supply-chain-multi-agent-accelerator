@@ -34,7 +34,7 @@ InventarMind is deployed to Azure (resource group `rg-inventarmind`, Sweden Cent
 
 | Node | LLM? | Role |
 | --- | --- | --- |
-| Orchestrator | Optional (`gpt-6-luna`) | Decomposes the objective, routes tasks, retries twice then escalates to a human |
+| Orchestrator | Optional (`gpt-6-luna`) | Decomposes the objective, routes tasks, retries twice then escalates to a human; ranks [exception trade-offs](#exception--trade-off-strategist) |
 | Demand & Inventory | No | Deterministic deficit = max(0, reorder point - (on hand + incoming due within lead time)); reorder point = safety stock + the larger of forecast lead-time demand and open orders |
 | Allocation & Sourcing | Optional | Deterministic transfer/vendor ranking; the LLM can only lower supplier reliability |
 | Procurement & Vendor | Optional | Builds a draft proposal and an unsent vendor email; Python verifies optional LLM mapping |
@@ -427,6 +427,53 @@ provider credentials in the environment first. `trends` starts a paid Apify run
 against a live response; use the summaries to confirm the other payloads match the
 documented assumptions (for example the Terminal49 plan
 that permits reads, and that OpenWeather's five-day forecast is sufficient without alerts).
+
+### Exception & trade-off strategist
+
+Set `EXCEPTION_STRATEGY_ENABLED=true` (in Azure, `exception_strategy_enabled`).
+The `gpt-6-luna` supervisor then ranks mitigation options when live data hits one
+of these exceptions:
+
+| Trigger | Raised when | Needs |
+| --- | --- | --- |
+| Inbound delay | the [delay impact check](#shipment-delay-impact) finds a company-wide or location shortage before the carrier's new date. Checked every ten minutes and on each `GET /api/delay-impacts` | verified manifests and current tracking |
+| Supplier confirmation | a [vendor confirmation check](#vendor-confirmation-check) finds less quantity, a higher price or a later date | `VENDOR_CONFIRMATION_ENABLED` |
+| Demand spike | after a [Business Central change](#business-central-change-notifications), a planned item's open sales demand grew by at least `EXCEPTION_DEMAND_SPIKE_PERCENT` (default 50) of the larger of the previous demand, safety stock and two weeks of forecast, **and** there is a severe forecast or a search-interest spike | `BC_WEBHOOKS_ENABLED` and [external context](#external-context-advisory) |
+
+A forecast is severe with a thunderstorm, snow, squall, tornado or ash, or a
+temperature of at least 35 °C or at most -10 °C, at any configured location. A
+search spike is a keyword mapped to the item whose latest value is 50% and 20
+points above its earlier average.
+
+Code calculates three options from the latest Business Central snapshot,
+verified manifests, location stock and vendor tiers:
+
+- **A, split expedited buy:** the missing quantity from the vendor tier that
+  covers it best. After a price rise alone, a cheaper vendor that is no later.
+- **B, rebalance and partly backorder:** spare stock from other locations, and
+  which latest-due orders sales should be told about. Moving stock cannot fix a
+  company-wide shortage.
+- **C, do nothing:** which orders slip and by how much. It counts as absorbable
+  if nothing is short or the delay is within `EXCEPTION_ABSORB_DAYS` (default 3).
+
+The model receives this as read-only data and has no tools. It ranks the three,
+gives a rationale and risk for each, and may choose another costed vendor tier
+for A. It cannot change figures or recommend an impossible option. Without a
+model, or if its answer is unusable, fixed rules rank them and the card says so.
+It uses `ORCHESTRATOR_MODEL` and `ORCHESTRATOR_REASONING_EFFORT`. Item numbers,
+order numbers, quantities, vendor codes and costs are sent to the model service.
+
+The dashboard shows the ranked matrix. Choosing is re-checked against current
+data. **A** creates a pending purchase proposal; **B** and **C** only record the
+choice, so create any transfer order in Business Central and tell sales
+yourself. The app never changes existing purchase orders, creates transfer
+orders or sends messages. Order priority is not read from Business Central: the
+latest-due order waits first.
+
+Only the [planning file](#replenishment-from-business-central) can list several
+vendors per item (put the faster, for example air-freighted, one with its own
+price and lead time). Item cards give one vendor. Without location stock
+(`BC_LOCATION_PLANNING_ENABLED`), B offers only the backorder.
 
 ### Replenishment from Business Central
 

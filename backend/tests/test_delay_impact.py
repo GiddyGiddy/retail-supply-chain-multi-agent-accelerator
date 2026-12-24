@@ -205,7 +205,7 @@ def test_a_new_sync_revalidates_manifests_without_a_manual_step(api, monkeypatch
     monkeypatch.setattr(
         api_app, "_read_sandbox_open_purchase_orders", lambda config: OpenPurchaseOrders.model_validate(latest),
     )
-    monkeypatch.setattr(api_app, "_with_demand", lambda config, result: result)
+    monkeypatch.setattr(api_app, "_with_demand", lambda config, result, extra_items=None: result)
 
     assert client.post("/api/sandbox/purchase-order-snapshots").status_code == 201
 

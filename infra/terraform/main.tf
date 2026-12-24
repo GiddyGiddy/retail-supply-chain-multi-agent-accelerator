@@ -521,6 +521,10 @@ resource "azurerm_container_app" "api" {
         value = tostring(var.vendor_confirmation_enabled)
       }
       env {
+        name  = "EXCEPTION_STRATEGY_ENABLED"
+        value = tostring(var.exception_strategy_enabled)
+      }
+      env {
         name  = "PACKING_LIST_EXTRACTION_ENABLED"
         value = tostring(var.packing_list_extraction_enabled)
       }
@@ -570,6 +574,11 @@ resource "azurerm_container_app" "api" {
     precondition {
       condition     = !var.vendor_confirmation_enabled || (var.bc_reader != null && (var.azure_openai_enabled || var.openai_api_key != ""))
       error_message = "Vendor confirmation checks need the reader and Azure OpenAI or an OpenAI API key."
+    }
+
+    precondition {
+      condition     = !var.exception_strategy_enabled || var.bc_reader != null
+      error_message = "The exception strategist needs the Business Central reader."
     }
 
     precondition {

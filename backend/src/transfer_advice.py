@@ -40,9 +40,13 @@ class LocalShortage(BaseModel):
 def advise(
     item: str, locations: LocationSnapshot, po_lines: PoLines, late: set[tuple[str, int | None]],
     sales: list[SalesLineView], supply_for: Callable[[PoLines], tuple[Supply, Supply]], *,
-    safety_default: Decimal, today: date,
+    safety_default: Decimal, today: date, targets: set[str] | None = None, all_short: bool = False,
 ) -> tuple[list[LocalShortage], list[str]]:
-    """late holds (PO number, line number) of delayed lines; supply_for returns planned and delayed receipts."""
+    """late holds (PO number, line number) of delayed lines; supply_for returns planned and delayed receipts.
+
+    targets replaces the destinations of the late lines; all_short counts every shortfall,
+    not only the part the delayed receipts add.
+    """
     warnings: set[str] = set()
 
     def code_of(location_id: UUID | None) -> str | None:
@@ -70,7 +74,9 @@ def advise(
                if row.item_number == item and row.location_code == location]
         return max(own) if own else safety_default
 
-    destinations = {code_of(line.location_id) for number, line in po_lines if (number, line.sequence) in late}
+    destinations = targets if targets is not None else {
+        code_of(line.location_id) for number, line in po_lines if (number, line.sequence) in late
+    }
     shortages = []
     # A transfer order needs a location at both ends, so "" is neither a target nor a source.
     for target in sorted(code for code in destinations if code):
@@ -99,9 +105,10 @@ def advise(
         ]
         demand.sort()
         on_hand = stock.get(target, ZERO)
+        already = [ZERO] * len(demand) if all_short else shortfalls(on_hand, planned, demand)
         extra = [
             (line, after - before) for line, before, after in zip(
-                demand, shortfalls(on_hand, planned, demand), shortfalls(on_hand, delayed, demand),
+                demand, already, shortfalls(on_hand, delayed, demand),
             ) if after > before
         ]
         if not extra:
