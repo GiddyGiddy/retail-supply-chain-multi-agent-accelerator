@@ -3,7 +3,8 @@
 Security model:
 - OAuth2 client-credentials against Microsoft Entra ID; secrets come only from the environment.
 - Writes are off unless BC_WRITES_ENABLED=true, and the adapter only ever creates Draft POs.
-  It never releases, posts or deletes anything except a draft it created itself (rollback).
+  It never releases or posts anything. Besides removing a draft it just failed to create, it
+  only changes the lines of a draft it created, after a person approved the change.
 - Requests go only to the Business Central API host, without following redirects.
 - Identifiers sent to OData are validated against Business Central's Code[] character rules.
 - Error messages are sanitised so tokens and secrets never reach logs or graph state.
@@ -34,6 +35,10 @@ _RETRY_STATUSES = {429, 502, 503, 504}
 
 class BusinessCentralError(RuntimeError):
     """Raised with a sanitised message; never includes credentials or raw headers."""
+
+
+class DraftChanged(BusinessCentralError):
+    """The draft no longer looks as it did when a change to it was prepared."""
 
 
 @dataclass(frozen=True)
@@ -202,6 +207,69 @@ class BusinessCentralClient:
             ):
                 return order
         return None
+
+    def replace_draft_item_lines(
+        self, order_id: str, *, reference: str, vendor_number: str, item_number: str,
+        expected: list[dict[str, Any]], lines: list[dict[str, Any]],
+    ) -> None:
+        """Rewrite the item lines of a draft this application created, after a person approved them.
+
+        expected is the item lines as they were analysed; DraftChanged means someone changed the
+        order since, and nothing is written. Each line has quantity, unit_price and expected_date.
+        """
+        path = f"purchaseOrders({UUID(order_id)})"
+        item_number = _code(item_number, "item number")
+
+        def read() -> tuple[dict[str, Any], list[dict[str, Any]]]:
+            order = self._request("GET", path)
+            body = self._request("GET", f"{path}/purchaseOrderLines")
+            rows = body.get("value")
+            if not isinstance(rows, list) or body.get("@odata.nextLink"):
+                raise BusinessCentralError("Draft lines could not be fully read")
+            return order, rows
+
+        def terms(row: dict[str, Any], price: str, day: str) -> tuple[Decimal, Decimal, str]:
+            return Decimal(str(row["quantity"])), Decimal(str(row[price])), str(row.get(day) or "")
+
+        order, rows = read()
+        items = [row for row in rows if row.get("lineType") == "Item"]
+        comments = [row for row in rows if row.get("lineType") == "Comment" and row.get("description") == reference]
+        if (
+            order.get("status") != "Draft" or order.get("vendorNumber") != vendor_number or len(comments) != 1
+            or any(row.get("lineObjectNumber") != item_number for row in items)
+            or sorted(terms(row, "directUnitCost", "expectedReceiptDate") for row in items)
+            != sorted(terms(row, "unit_cost", "expected_date") for row in expected)
+        ):
+            raise DraftChanged("The draft order changed since it was analysed")
+
+        def body(line: dict[str, Any]) -> dict[str, Any]:
+            return {
+                "quantity": float(line["quantity"]), "directUnitCost": float(line["unit_price"]),
+                "expectedReceiptDate": line["expected_date"],
+            }
+
+        for row, line in zip(items, lines):
+            self._request(
+                "PATCH", f"{path}/purchaseOrderLines({UUID(row['id'])})", json=body(line),
+                etag=row.get("@odata.etag"),
+            )
+        template = items[0]
+        for line in lines[len(items):]:
+            extra = {"lineType": "Item", "lineObjectNumber": item_number, **body(line)}
+            if template.get("unitOfMeasureCode"):
+                extra["unitOfMeasureCode"] = _unit_code(template["unitOfMeasureCode"])
+            if str(template.get("locationId") or "").strip("0-"):
+                extra["locationId"] = template["locationId"]
+            self._request("POST", f"{path}/purchaseOrderLines", json=extra)
+        for row in items[len(lines):]:
+            self._request("DELETE", f"{path}/purchaseOrderLines({UUID(row['id'])})", etag=row.get("@odata.etag"))
+
+        _, rows = read()
+        written = sorted(
+            terms(row, "directUnitCost", "expectedReceiptDate") for row in rows if row.get("lineType") == "Item"
+        )
+        if written != sorted(terms(line, "unit_price", "expected_date") for line in lines):
+            raise BusinessCentralError("The draft lines differ from what was approved; check the order")
 
     def complete_sandbox_draft(self, order_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         """Complete one verified comment-only draft; never create or delete a header."""

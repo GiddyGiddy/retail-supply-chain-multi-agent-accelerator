@@ -459,6 +459,26 @@ def _absorb_option(
     }
 
 
+def order_position(
+    item: str, snapshot: OpenPurchaseOrders, planning: PlanningItem | None, today: date,
+) -> _Position:
+    """Stock, open sales and released and draft receipts of one item."""
+    return _position(item, snapshot, planning, today=today, drafts=True)
+
+
+def receipts_without(position: _Position, po_number: str, today: date) -> list[tuple[date, Decimal]]:
+    """Open receipts of every other order, so one order's schedule can be replaced."""
+    return _receipts([pair for pair in position.receipts if pair[0] != po_number], today)
+
+
+def slipping_sales(
+    position: _Position, planned: list[tuple[date, Decimal]], actual: list[tuple[date, Decimal]],
+) -> list[_Late]:
+    """Sales lines the actual receipts leave later than the planned ones."""
+    before = shortfalls(position.on_hand, planned, position.demand)
+    return _late_rows(position.on_hand, actual, position.demand, before, planned)
+
+
 def build(
     kind: str, item: str, trigger: dict[str, Any], *, snapshot: OpenPurchaseOrders, planning: PlanningItem | None,
     impact: ItemImpact | None, manifests: list[dict[str, Any]], open_proposal: dict[str, Any] | None, today: date,

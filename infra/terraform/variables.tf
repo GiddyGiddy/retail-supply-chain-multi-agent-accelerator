@@ -170,6 +170,28 @@ variable "dhl_api_key_secret_name" {
   }
 }
 
+variable "negotiation_mail" {
+  description = "Set to analyse supplier replies in a purchasing mailbox: its address, and an app registration with Mail.Read and Mail.Send limited to that mailbox, whose secret is in Key Vault. Supplier emails are sent to the model service."
+  type = object({
+    mailbox     = string
+    tenant_id   = string
+    client_id   = string
+    secret_name = string
+  })
+  default = null
+
+  validation {
+    condition     = var.negotiation_mail == null ? true : can(regex("^[a-zA-Z0-9-]{1,127}$", var.negotiation_mail.secret_name))
+    error_message = "The secret name must be a valid Key Vault secret name."
+  }
+}
+
+variable "negotiation_send_enabled" {
+  description = "Let an approver's click send the counter-offer. Changing the draft also needs sandbox_replenishment_dispatch_enabled."
+  type        = bool
+  default     = false
+}
+
 variable "azure_openai_enabled" {
   description = "Create an Azure OpenAI resource with a gpt-6-luna deployment (EU data zone) and use it instead of OpenAI."
   type        = bool

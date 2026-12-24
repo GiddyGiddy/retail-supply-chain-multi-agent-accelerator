@@ -108,6 +108,7 @@ def test_a_rejection_note_becomes_lessons_that_later_proposals_show(api, plannin
     assert lessons["quantity_cap"].statement in [row["statement"] for row in payload["policy_lessons"]]
 
     client.post(f"/api/policy-lessons/{lessons['quantity_cap'].id}/status", json={"status": "retracted"})
+    assert {row["status"] for row in client.get("/api/policy-lessons").json()["lessons"]} == {"active", "retracted"}
     with sessions() as db:
         assert [row["category"] for row in policy_memory.relevant_lessons(db, "SKU-1", [])] == ["rejection"]
 

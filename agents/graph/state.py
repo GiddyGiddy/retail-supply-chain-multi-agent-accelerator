@@ -1,3 +1,4 @@
+from datetime import date
 from typing import Any, TypedDict
 
 
@@ -68,6 +69,22 @@ class SupplyChainState(TypedDict, total=False):
     status: str
     completed_tasks: list[str]
     execution_logs: list[dict[str, Any]]
+
+
+class NegotiationState(TypedDict, total=False):
+    """One supplier reply on its way through the procurement negotiation agent."""
+
+    email_text: str
+    received_on: date
+    order: dict[str, Any]
+    history: list[dict[str, Any]]
+    policy_lessons: list[dict[str, Any]]
+    offer: dict[str, Any]
+    simulation: dict[str, Any]
+    options: list[dict[str, Any]]
+    recommendation: dict[str, Any]
+    requires_human_approval: bool
+    reason: str
     # agents/graph/state.py
 from typing import Dict, List, Any, Optional
 from pydantic import BaseModel, Field

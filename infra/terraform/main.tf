@@ -321,6 +321,15 @@ resource "azurerm_container_app" "api" {
     }
   }
 
+  dynamic "secret" {
+    for_each = var.negotiation_mail == null ? [] : [var.negotiation_mail.secret_name]
+    content {
+      name                = "graph-client-secret"
+      key_vault_secret_id = "${azurerm_key_vault.main.vault_uri}secrets/${secret.value}"
+      identity            = azurerm_user_assigned_identity.api.id
+    }
+  }
+
   ingress {
     external_enabled = true
     target_port      = 8000
@@ -528,6 +537,26 @@ resource "azurerm_container_app" "api" {
         name  = "POLICY_MEMORY_ENABLED"
         value = tostring(var.policy_memory_enabled)
       }
+      dynamic "env" {
+        for_each = var.negotiation_mail == null ? {} : {
+          NEGOTIATION_ENABLED      = "true"
+          NEGOTIATION_SEND_ENABLED = tostring(var.negotiation_send_enabled)
+          PURCHASING_MAILBOX       = var.negotiation_mail.mailbox
+          GRAPH_TENANT_ID          = var.negotiation_mail.tenant_id
+          GRAPH_CLIENT_ID          = var.negotiation_mail.client_id
+        }
+        content {
+          name  = env.key
+          value = env.value
+        }
+      }
+      dynamic "env" {
+        for_each = var.negotiation_mail == null ? [] : [var.negotiation_mail]
+        content {
+          name        = "GRAPH_CLIENT_SECRET"
+          secret_name = "graph-client-secret"
+        }
+      }
       env {
         name  = "PACKING_LIST_EXTRACTION_ENABLED"
         value = tostring(var.packing_list_extraction_enabled)
@@ -588,6 +617,13 @@ resource "azurerm_container_app" "api" {
     precondition {
       condition     = !var.policy_memory_enabled || var.bc_reader != null
       error_message = "Policy memory needs the Business Central reader."
+    }
+
+    precondition {
+      condition = var.negotiation_mail == null ? !var.negotiation_send_enabled : (
+        var.bc_reader != null && (var.azure_openai_enabled || var.openai_api_key != "")
+      )
+      error_message = "Supplier negotiation needs the Business Central reader and a model service; sending needs negotiation_mail."
     }
 
     precondition {

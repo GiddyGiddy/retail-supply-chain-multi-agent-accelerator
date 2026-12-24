@@ -178,6 +178,50 @@ class DecisionCardResponse(BaseModel):
         return value if value is None or value.tzinfo else value.replace(tzinfo=timezone.utc)
 
 
+class NegotiationExecuteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    option: Literal["A", "B"]
+    version: str = Field(min_length=64, max_length=64)
+    # The approver's edited text; the drafted one is used when empty.
+    email_body: str | None = Field(default=None, max_length=5000)
+
+
+class NegotiationResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    approval_id: str
+    round: int
+    status: str
+    po_number: str
+    sender: str
+    vendor_email: str | None
+    subject: str
+    received_at: datetime
+    body: str | None = None
+    offer: dict | None = None
+    simulation: dict | None = None
+    options: list | None = None
+    recommendation: dict | None = None
+    version: str | None = None
+    error: str | None = None
+    executed_option: str | None = None
+    executed_by: str | None = None
+    executed_at: datetime | None = None
+    execution: dict | None = None
+
+    @field_serializer("received_at", "executed_at")
+    def utc(self, value: datetime | None) -> datetime | None:
+        return value if value is None or value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+class NegotiationList(BaseModel):
+    enabled: bool
+    send_enabled: bool
+    cases: list[NegotiationResponse]
+
+
 class ExceptionDecisionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

@@ -495,6 +495,22 @@ class BusinessCentralReadClient:
             planning_rows=planning_rows, locations=locations, locations_error=locations_error,
         )
 
+    def read_vendor_email(self, number: str) -> str:
+        """The email address on the vendor card, or "" if there is none."""
+        if not re.fullmatch(r"[A-Za-z0-9._\-/ ]{1,20}", number):
+            raise BusinessCentralReadError("The vendor number is not a valid Business Central code")
+        token = self._access_token()
+        try:
+            response = self._http.get(
+                f"{self.config.company_url}/vendors", headers={"Authorization": f"Bearer {token}"},
+                params={"$filter": f"number eq '{number}'", "$select": "number,email", "$top": "1"},
+            )
+            response.raise_for_status()
+            rows = response.json()["value"]
+            return str(rows[0].get("email") or "").strip().lower() if rows else ""
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError) as error:
+            raise BusinessCentralReadError("The vendor card could not be read") from error
+
     def read_purchase_order(self, order_id: str) -> PurchaseOrderDetail:
         token = self._access_token()
         try:

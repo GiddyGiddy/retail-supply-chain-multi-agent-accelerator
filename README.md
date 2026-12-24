@@ -37,7 +37,7 @@ InventarMind is deployed to Azure (resource group `rg-inventarmind`, Sweden Cent
 | Orchestrator | Optional (`gpt-6-luna`) | Decomposes the objective, routes tasks, retries twice then escalates to a human; ranks [exception trade-offs](#exception--trade-off-strategist) |
 | Demand & Inventory | No | Deterministic deficit = max(0, reorder point - (on hand + incoming due within lead time)); reorder point = safety stock + the larger of forecast lead-time demand and open orders |
 | Allocation & Sourcing | Optional | Deterministic transfer/vendor ranking; the LLM can only lower supplier reliability |
-| Procurement & Vendor | Optional | Builds a draft proposal and an unsent vendor email; Python verifies optional LLM mapping |
+| Procurement & Vendor | Optional | Builds a draft proposal and an unsent vendor email; Python verifies optional LLM mapping. As the [negotiation agent](#supplier-negotiation) it reads supplier replies and prepares counter-offers |
 
 Proposals wait in the approval queue; nothing is written to the ERP without human approval.
 
@@ -53,7 +53,8 @@ still uses demo inputs; live data goes through
 
 - Approving a vendor proposal records a held PO handoff; automatic dispatch is not enabled.
 - Live model calls have been tested with made-up documents only, not real supplier paperwork.
-- Nothing emails suppliers or reads their replies; confirmations are checked only when pasted in.
+- Nothing emails suppliers or reads their replies unless [supplier negotiation](#supplier-negotiation) is set up;
+  the first purchase order request is still sent by a person.
 - `infra/k8s` is an unused alternative to Container Apps.
 ## Run locally
 
@@ -753,6 +754,50 @@ Read the confirmation before releasing the order.
 The pasted text is sent to the model service, so remove personal details first and check
 that your agreements allow it. The app stores the findings and short quotes, not
 the whole text. Nothing is written to Business Central.
+
+### Supplier negotiation
+
+The negotiation agent watches a dedicated purchasing mailbox with Microsoft Graph
+for replies about draft purchase orders the app created, and prepares two
+counter-offers for one click.
+
+1. **Triage** (every `NEGOTIATION_POLL_SECONDS`, default 120). A message is kept
+   only if it names an order's Business Central number or app reference. It is
+   analysed only if it comes from the address on the vendor card, or the same
+   company domain; free-mail domains need the exact address. Others are shown for
+   a person. A newer reply replaces the options of earlier ones.
+2. **Read.** The model (`NEGOTIATION_MODEL`, default `gpt-6-luna`) extracts the
+   shipments, any surcharge and any new price from the new part of the reply. Each
+   figure needs a quote that is literally in the email, otherwise a person has to
+   read it. Code turns words such as "Tuesday" or "next month" into the earliest
+   day they can mean, and adds `NEGOTIATION_TRANSIT_DAYS` (default 3) to shipping
+   dates.
+3. **Simulate.** The delay netting shows which customer sales orders each
+   schedule breaks, compared with the draft as it is.
+4. **Counter.** Code writes option **A** (accept, paying a surcharge only for the
+   units that orders need) and **B** (counter at the quoted price, asking for the
+   date the first order needs; its draft lines keep the supplier's dates until
+   they agree), each with draft order lines and an email. Units
+   the supplier did not confirm stay on the order and are asked about. The model
+   recommends one; if it fails, fixed rules do.
+5. **Approve.** The approval queue shows both, and the email can be edited. One
+   click checks that the draft is unchanged, rewrites its item lines, verifies
+   them and sends the email to the vendor card address. If the draft changed, it
+   is analysed again. Nothing is retried automatically.
+
+Settings: `NEGOTIATION_ENABLED=true`, `PURCHASING_MAILBOX`, `GRAPH_CLIENT_ID`,
+`GRAPH_CLIENT_SECRET` (`GRAPH_TENANT_ID` defaults to `BC_TENANT_ID`) and a
+[model service](#models). Sending needs `NEGOTIATION_SEND_ENABLED=true`; without
+it the click updates the draft and you send the text yourself. Changing a draft
+also needs authentication and every [sandbox sending](#sandbox-dispatch-and-recovery)
+switch.
+
+Register an app with the **Mail.Read** and **Mail.Send** application permissions
+and limit it to the purchasing mailbox with Exchange Online
+[RBAC for Applications](https://learn.microsoft.com/exchange/permissions-exo/application-rbac);
+without that limit it could read and send as any mailbox. The read app needs
+access to vendor cards. Supplier emails are sent to the model service and kept in
+the database until the case is closed. In Azure, set `negotiation_mail`.
 
 ## Authentication
 

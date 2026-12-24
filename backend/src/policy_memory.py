@@ -27,8 +27,8 @@ from src.integrations.business_central_reader import (
     BusinessCentralOrderNotFound, BusinessCentralReadClient, BusinessCentralReadError, PurchaseOrderDetail,
 )
 from src.models import (
-    Approval, PolicyLesson, PolicyObservation, PurchaseOrderDispatch, PurchaseOrderDispatchAttempt,
-    VendorConfirmationCheck,
+    Approval, NegotiationCase, PolicyLesson, PolicyObservation, PurchaseOrderDispatch,
+    PurchaseOrderDispatchAttempt, VendorConfirmationCheck,
 )
 from src.netting import dated
 
@@ -204,6 +204,39 @@ def _supplier_confirmed(db: Session, approval_id: str) -> dict[str, Any]:
     return confirmed
 
 
+def _negotiated(db: Session, approval_id: str) -> NegotiationCase | None:
+    """The supplier terms an approver executed; the draft then changed for the supplier's reasons."""
+    return db.scalar(
+        select(NegotiationCase).where(
+            NegotiationCase.approval_id == approval_id, NegotiationCase.status == "executed",
+        ).order_by(NegotiationCase.round.desc()).limit(1)
+    )
+
+
+def _supplier_entries(observation: PolicyObservation, negotiated: NegotiationCase) -> list[dict[str, Any]]:
+    """What a negotiated order says about the vendor: late or partial shipments, not buyer preferences."""
+    sku, vendor = observation.proposed["sku"], observation.proposed["vendor_id"]
+    simulation = negotiated.simulation or {}
+    scenarios = simulation.get("scenarios") or []
+    if not vendor or not scenarios:
+        return []
+    entries = []
+    planned = date.fromisoformat(simulation["planned_date"])
+    latest = max(date.fromisoformat(row["arrives"]) for row in scenarios[0]["arrivals"])
+    if latest > planned:
+        entries.append({
+            "category": "delivery_delay", "item": None, "vendor": vendor, "quarter": (planned.month - 1) // 3 + 1,
+            "value": str((latest - planned).days), "quote": None,
+        })
+    if Decimal(simulation["unconfirmed"]) > 0:
+        confirmed = Decimal(simulation["ordered"]) - Decimal(simulation["unconfirmed"])
+        entries.append({
+            "category": "vendor_short_supply", "item": sku, "vendor": vendor, "quarter": None,
+            "value": _number(confirmed), "quote": None,
+        })
+    return entries
+
+
 def _entries(
     observation: PolicyObservation, confirmed: dict[str, Any], note_lessons: list[NoteLesson],
 ) -> list[dict[str, Any]]:
@@ -287,7 +320,13 @@ def _apply(
     now: datetime,
 ) -> None:
     proposed = observation.proposed
-    for entry in _entries(observation, confirmed, note_lessons):
+    released = observation.outcome in ("edited", "released_unchanged")
+    negotiated = _negotiated(db, observation.approval_id) if released else None
+    entries = (
+        _supplier_entries(observation, negotiated) if negotiated else
+        _entries(observation, confirmed, note_lessons)
+    )
+    for entry in entries:
         quarter = entry["quarter"]
         key = "|".join(str(part or "") for part in (entry["category"], entry["item"], entry["vendor"], quarter))
         lesson = db.scalar(select(PolicyLesson).where(PolicyLesson.key == key))
@@ -302,7 +341,7 @@ def _apply(
             "source": proposed["source"], "uom": proposed["uom"], "on": now.date().isoformat(),
         }][-MAX_EVIDENCE:]
         lesson.statement, lesson.updated_at = statement(lesson), now
-    if observation.outcome != "released_unchanged":
+    if observation.outcome != "released_unchanged" or negotiated:
         return
     # An order released unchanged argues against lessons that would have changed it.
     quantity = _decimal(proposed["quantity"])
