@@ -4,7 +4,7 @@ import os
 from contextlib import asynccontextmanager, contextmanager, suppress
 from datetime import date, datetime, timezone
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
@@ -659,7 +659,7 @@ def summarize_external_report(
         observed_at=report.observed_at,
         expires_at=report.expires_at,
         approved_by=user.subject,
-        result=result.model_dump(),
+        result={**result.model_dump(), "item_numbers": report.item_numbers, "location_code": report.location_code},
     )
     db.add(saved)
     db.commit()
@@ -687,6 +687,55 @@ def list_approvals(
     ).all())
 
 
+def _approved_payload(
+    payload: dict[str, Any], choice: str | None, include_increase: bool,
+) -> dict[str, Any] | None:
+    """The payload to approve after a person's choices, or None to keep it."""
+    orders = _chosen_quantity(payload, choice)
+    scenario = payload.get("scenario")
+    if not scenario:
+        if include_increase:
+            raise HTTPException(status_code=422, detail="This proposal has no forecast increase to include")
+        return orders
+    selected = orders or payload
+    record = {key: value for key, value in scenario.items() if key != "variants"}
+    record["included"] = include_increase
+    if scenario.get("only_scenario"):
+        if not include_increase:
+            raise HTTPException(
+                status_code=422, detail="Nothing is needed without the forecast increase; include it or reject",
+            )
+        return {**selected, "scenario": record}
+    if not include_increase:
+        return {**selected, "scenario": record}
+    orders_choice = "adjusted" if choice == "adjusted" and payload.get("demand_check") else "standard"
+    variant = scenario.get("variants", {}).get(orders_choice)
+    if not variant:
+        raise HTTPException(status_code=422, detail="The forecast increase does not change this quantity")
+    check = selected.get("demand_check")
+    return {**variant, **({"demand_check": check} if check else {}), "scenario": record}
+
+
+def _chosen_quantity(payload: dict[str, Any], choice: str | None) -> dict[str, Any] | None:
+    """The payload to approve once a person has chosen between flagged quantities, or None to keep it."""
+    check = payload.get("demand_check")
+    if not check or not check.get("choice_required"):
+        return None
+    if choice is None:
+        raise HTTPException(status_code=422, detail="Unusual orders were flagged: choose which quantity to approve")
+    record = {**check, "chosen": choice}
+    record.pop("adjusted", None)
+    if check.get("only_adjusted"):
+        if choice != "adjusted":
+            raise HTTPException(status_code=422, detail="The standard quantity is zero; approve the adjusted one or reject")
+        return {**payload, "demand_check": record}
+    if choice == "standard":
+        return {**payload, "demand_check": record}
+    if not check.get("adjusted"):
+        raise HTTPException(status_code=422, detail="Nothing is needed without the flagged orders; reject instead")
+    return {**check["adjusted"], "demand_check": record}
+
+
 @app.post("/api/approvals/{approval_id}/decision", response_model=ApprovalResponse)
 async def decide_approval(
     approval_id: str,
@@ -699,6 +748,10 @@ async def decide_approval(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Approval not found")
     if approval.status != "pending":
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Approval was already decided")
+    chosen = (
+        _approved_payload(approval.payload, decision.quantity_choice, decision.include_forecast_increase)
+        if decision.decision == "approved" else None
+    )
 
     updated = db.execute(
         update(Approval)
@@ -710,6 +763,8 @@ async def decide_approval(
         db.rollback()
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Approval was already decided")
 
+    if chosen is not None:
+        approval.payload = chosen
     if decision.decision == "rejected":
         # Scheduled evaluation reads this so a rejection is not immediately re-proposed.
         approval.payload = {**approval.payload, "rejected_at": datetime.now(timezone.utc).isoformat()}

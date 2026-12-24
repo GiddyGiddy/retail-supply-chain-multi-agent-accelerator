@@ -13,7 +13,10 @@ const option = (key, title, extra) => ({
 const exception = {
   id: "e1", kind: "delay", item_number: "SKU-4401", status: "open", version: "v1", error: null,
   choice: null, decided_by: null,
-  facts: { unit: "PCS", position: { units_short: "100", first_short_date: "2026-12-12" } },
+  facts: {
+    unit: "PCS", position: { units_short: "100", first_short_date: "2026-12-12" },
+    order_priority: [{ order_number: "SO-INT", priority: "can_wait", reason: "Internal transfer." }],
+  },
   options: [
     option("A", "Split expedited buy", { added_cost: 650, currency: "EUR" }),
     option("B", "Rebalance locations and partly backorder", { units_short_after: "100", max_days_late: 11 }),
@@ -48,6 +51,7 @@ test("an exception shows the ranked matrix and records the chosen option", async
   await expect(page.getByRole("heading", { name: "Late inbound shipment: SKU-4401, short 100 PCS from 2026-12-12" }))
     .toBeVisible();
   await expect(page.getByText("Ranked by the gpt-6-luna supervisor.", { exact: false })).toBeVisible();
+  await expect(page.getByText("SO-INT: can wait. Internal transfer.")).toBeVisible();
   await expect(page.getByRole("row", { name: /1 · recommended A: Split expedited buy/ })).toContainText("EUR 650.00");
   await expect(page.getByRole("row", { name: /B: Rebalance/ })).toContainText("100 PCS, 11 day(s)");
   await page.getByRole("button", { name: "Choose B" }).click();

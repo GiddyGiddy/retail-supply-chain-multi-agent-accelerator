@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import type { AccountInfo } from "@azure/msal-browser";
 import { apiRequest } from "../api";
+import type { StockoutBrief, StockProjection } from "../types";
+import { Brief } from "./Brief";
+import { Projection } from "./Projection";
 
 type Choice = "wait" | "transfer" | "buy" | "expedite";
 
@@ -24,6 +27,8 @@ interface DecisionCard {
       available: boolean; reason?: string; vendor_id?: string; quantity?: number; total?: number; currency?: string;
       arrives?: string; in_time?: boolean; helps?: boolean; over_limit?: boolean;
     };
+    brief?: StockoutBrief;
+    projection?: StockProjection;
   };
 }
 
@@ -48,6 +53,8 @@ function Card({ card, busy, onDecide }: {
         {card.item_number}: short {content.short_quantity} {unit} from {content.first_short_date}
         {!content.company_wide && " at a location"}
       </h3>
+      <Brief brief={content.brief} />
+      <Projection projection={content.projection} unit={unit} />
       <p className="muted">
         {content.affected_orders.length > 0 && `Affects ${content.affected_orders.join(", ")}. `}
         Valid until {new Date(card.expires_at).toLocaleString()}.

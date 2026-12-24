@@ -36,9 +36,20 @@ AGENT_CATALOG: tuple[AgentProfile, ...] = (
     AgentProfile(
         "demand_inventory", "Demand & Inventory", "Compares stock and incoming supply with demand.",
         (
+            Job("Order triage", model=True, flags=("DEMAND_TRIAGE_ENABLED",)),
             Job("Shortage calculation"),
             Job("Delay impact"),
             Job("Demand spike detection", flags=("EXCEPTION_STRATEGY_ENABLED", "BC_WEBHOOKS_ENABLED")),
+            Job(
+                "Order priority for late stock", model=True, needs_model=True,
+                flags=("ORDER_PRIORITY_ENABLED", "EXCEPTION_STRATEGY_ENABLED"),
+            ),
+            Job("Stockout brief", model=True, flags=("STOCKOUT_BRIEF_ENABLED",)),
+            Job("Sales forecast and stock projection", flags=("DEMAND_FORECAST_ENABLED",)),
+            Job(
+                "Forecast increases from evidence", model=True, needs_model=True,
+                flags=("DEMAND_SCENARIOS_ENABLED",),
+            ),
         ),
     ),
     AgentProfile(
@@ -59,7 +70,7 @@ AGENT_CATALOG: tuple[AgentProfile, ...] = (
     ),
     AgentProfile(
         "external_context", "External Context & Risk",
-        "Collects outside signals. They are advisory and never change order quantities.",
+        "Collects outside signals. They change an order only when a person includes a forecast increase.",
         (
             Job("Weather, trends and shipment tracking", flags=("EXTERNAL_CONTEXT_ENABLED",)),
             Job("Report summaries", model=True, needs_model=True, flags=("EXTERNAL_CONTEXT_LLM_ENABLED",)),

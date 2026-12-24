@@ -20,15 +20,20 @@ from sqlalchemy.orm import Session
 from agents.graph.nodes.demand_inventory import assess_inventory
 from agents.graph.state import SupplyChainState
 from agents.graph.workflow import run_supply_chain_workflow
+from src import demand_scenario, demand_triage, model_answers, stockout_brief
 from src.allocation_validation import latest_snapshot, max_age
+from src.delay_impact import ItemImpact, delay_impacts
+from src.exception_options import OptionDataError, expected_receipts, order_position
+from src.forecast import enabled as forecast_enabled, weekly_demand
 from src.integrations.business_central_reader import OpenPurchaseOrders
 from src.manifests import ManifestScope
 from src.models import Approval, ReplenishmentRun
-from src.open_proposals import find_open_proposal, lock_item_location, recently_rejected
+from src.open_proposals import find_open_proposal, lock_item_location, recently_rejected, rejection_signature
 from src.planning import (
     PlanningError, PlanningFile, PlanningItem, from_business_central, load_planning, planning_path,
 )
 from src.policy_memory import relevant_lessons
+from src.projection import project_item
 
 logger = logging.getLogger(__name__)
 
@@ -109,15 +114,17 @@ def _facts(item: PlanningItem, snapshot: OpenPurchaseOrders, today: date) -> Sup
                 "quantity": quantity, "due_date": (today if due is None or due.year == 1 else due).isoformat(),
             })
 
+    weekly, history = weekly_demand(demand, item.sku, item.weekly_demand, today)
     return {
         "deterministic": True,
+        **({"demand_forecast": history} if history else {}),
         "sku": item.sku,
         "warehouse_id": item.location_code or "",
         "unit_of_measure": stock.base_unit,
         "on_hand": math.floor(stock.inventory),
         "safety_stock": item.safety_stock,
         "item_reorder_point": item.reorder_point,
-        "weekly_demand": item.weekly_demand,
+        "weekly_demand": weekly,
         # The slowest vendor sets the window that existing supply has to cover.
         "lead_time_days": max(vendor.lead_time_days for vendor in item.vendors),
         "incoming_supply": incoming,
@@ -139,10 +146,36 @@ def deficit(item: PlanningItem, snapshot: OpenPurchaseOrders, today: date) -> in
     return assess_inventory(facts)["calculated_deficit"]
 
 
-def _supersede(db: Session, existing: Approval, quantity: int) -> int | None:
-    """Withdraw a pending replenishment proposal that is now too small. Returns its quantity."""
+def _project(
+    item: PlanningItem, snapshot: OpenPurchaseOrders, impact: ItemImpact | None, today: date, *,
+    excluded: set[str] = frozenset(), one_off: set[str] = frozenset(),
+    increase: Callable[[date], float] | None = None,
+) -> dict[str, Any] | None:
+    """Day-by-day stock with incoming orders, including drafts, on their latest expected dates."""
+    try:
+        position = order_position(item.sku, snapshot, item, today)
+    except OptionDataError:
+        return None
+    stock = next(row for row in snapshot.demand.items if row.number == item.sku)
+    return project_item(
+        snapshot.demand, stock, item, expected_receipts(position, impact, today),
+        [line for line in position.demand if line.order_number not in excluded], today=today, one_off=one_off,
+        increase=increase,
+    )
+
+
+def _offer_signature(payload: dict[str, Any]) -> str | None:
+    """Identifies the flagged orders and scenario quantities offered for a person to choose."""
+    parts = [(payload.get(name) or {}).get("signature") for name in ("demand_check", "scenario")]
+    return "|".join(part or "" for part in parts) if any(parts) else None
+
+
+def _supersede(db: Session, existing: Approval, quantity: int, *, changed: bool = False) -> int | None:
+    """Withdraw a pending replenishment proposal that is now too small or outdated. Returns its quantity."""
     previous = existing.payload.get("reorder_quantity")
-    if existing.status != "pending" or not existing.payload.get("planning_snapshot_id") or quantity <= previous:
+    if existing.status != "pending" or not existing.payload.get("planning_snapshot_id"):
+        return None
+    if quantity <= previous and not changed:
         return None
     # Conditional, so a decision made at the same moment wins.
     updated = db.execute(
@@ -163,19 +196,57 @@ def _sent_before(approval: Approval, snapshot_fetched: datetime) -> bool:
     return (started if started.tzinfo else started.replace(tzinfo=timezone.utc)) < snapshot_fetched
 
 
+def _add_brief(db: Session, approval_id: str, proposal: SupplyChainState) -> None:
+    """Explain a saved proposal. Done after the save, so no lock is held while the model writes."""
+    trace = stockout_brief.proposal_trace(proposal)
+    if trace is None:
+        return
+    brief = stockout_brief.cached(db, trace)
+    if brief["source"] == "rules":
+        text = stockout_brief.ask(trace)
+        if text:
+            model_answers.save(db, trace.signature, {"text": text})
+            brief = trace.fill(text, "llm")
+    # Conditional, so a decision made meanwhile is not overwritten.
+    db.execute(
+        update(Approval).where(Approval.id == approval_id, Approval.status == "pending")
+        .values(payload={**proposal, "brief": brief}).execution_options(synchronize_session=False)
+    )
+    db.commit()
+
+
 def _propose(db: Session, sku: str, proposal: SupplyChainState, snapshot_fetched: datetime) -> ItemResult:
     if proposal.get("status") == "needs_human_review":
         # Not saved: a scheduled run would otherwise add the same failure every time.
         return ItemResult(sku=sku, outcome="skipped", message=proposal["summary"])
     if not proposal["requires_human_approval"]:
-        return ItemResult(sku=sku, outcome="no_order", quantity=0, message=proposal["summary"])
+        lock_item_location(db, sku, "")
+        existing = find_open_proposal(db, sku)
+        # A choice about orders or a scenario that have since changed must not stay open for approval.
+        if (
+            existing is not None and (existing.payload.get("demand_check") or existing.payload.get("scenario"))
+            and _offer_signature(existing.payload) != _offer_signature(proposal)
+            and _supersede(db, existing, 0, changed=True) is not None
+        ):
+            db.commit()
+        else:
+            db.rollback()
+        return ItemResult(
+            sku=sku, outcome="no_order", quantity=0, message=proposal["summary"],
+            attention="demand_check" in proposal,
+        )
     quantity = proposal["reorder_quantity"]
     lock_item_location(db, sku, "")
     existing = find_open_proposal(db, sku)
-    replaced = None if existing is None else _supersede(db, existing, quantity)
+    changed = (
+        existing is not None and bool(existing.payload.get("planning_source"))
+        and _offer_signature(existing.payload) != _offer_signature(proposal)
+    )
+    replaced = None if existing is None else _supersede(db, existing, quantity, changed=changed)
     summary = proposal["summary"]
     if replaced is not None:
-        summary = f"Replaces the pending proposal for {replaced} units, which no longer covers demand. {summary}"
+        why = "which no longer covers demand" if quantity > replaced else "because the orders or evidence behind it changed"
+        summary = f"Replaces the pending proposal for {replaced} units, {why}. {summary}"
         proposal["replaces_approval_id"] = existing.id
     elif existing is not None:
         # The sent draft already counts as incoming, so anything still needed is not covered by it.
@@ -204,7 +275,7 @@ def _propose(db: Session, sku: str, proposal: SupplyChainState, snapshot_fetched
         return result
     else:
         days = rejection_cooldown_days()
-        if recently_rejected(db, sku, days):
+        if recently_rejected(db, sku, days, rejection_signature(proposal)):
             db.rollback()
             return ItemResult(
                 sku=sku, outcome="recently_rejected", quantity=quantity,
@@ -213,7 +284,10 @@ def _propose(db: Session, sku: str, proposal: SupplyChainState, snapshot_fetched
     approval = Approval(title=proposal["title"], summary=summary, status="pending", payload=proposal)
     db.add(approval)
     db.commit()
-    return ItemResult(sku=sku, outcome="proposed", quantity=quantity, approval_id=approval.id, message=summary)
+    result = ItemResult(sku=sku, outcome="proposed", quantity=quantity, approval_id=approval.id, message=summary)
+    if stockout_brief.enabled():
+        _add_brief(db, approval.id, proposal)
+    return result
 
 
 def evaluate(
@@ -250,6 +324,12 @@ def evaluate(
     ]
     planned = [("planning_file", item) for item in overrides.values()]
     planned += [("business_central", item) for item in from_bc]
+    forecasting = forecast_enabled()
+    # Projections move late receipts to the carrier's dates; proposal quantities keep Business Central's.
+    impacts = (
+        {impact.item_number: impact for impact in delay_impacts(db, scope, context, now=now).items}
+        if forecasting else {}
+    )
     for source, item in planned:
         try:
             facts = _facts(item, snapshot, now.date())
@@ -257,9 +337,53 @@ def evaluate(
             results.append(ItemResult(sku=item.sku, outcome="skipped", message=str(reason), source=source))
             continue
         lessons = relevant_lessons(db, item.sku, [vendor.vendor_id for vendor in item.vendors])
-        proposal = run_supply_chain_workflow(COMMAND, external_context=context, inputs=facts, lessons=lessons)
-        proposal["planning_snapshot_id"] = saved.id
-        proposal["planning_source"] = source
+
+        def prepared(
+            inputs: SupplyChainState, excluded: set[str] = frozenset(), one_off: set[str] = frozenset(),
+            increase: Callable[[date], float] | None = None,
+        ) -> SupplyChainState:
+            proposal = run_supply_chain_workflow(COMMAND, external_context=context, inputs=inputs, lessons=lessons)
+            proposal.update(planning_snapshot_id=saved.id, planning_source=source)
+            if history := proposal.get("demand_forecast"):
+                proposal["summary"] += (
+                    f" Demand forecast: {history['weekly']} a week from {history['weeks']} weeks of sales history."
+                )
+            if forecasting and (projection := _project(
+                item, snapshot, impacts.get(item.sku), now.date(), excluded=excluded, one_off=one_off,
+                increase=increase,
+            )):
+                proposal["projection"] = projection
+            return proposal
+
+        proposal = prepared(facts)
+        findings = None
+        if demand_triage.enabled() and proposal.get("status") != "needs_human_review":
+            findings = demand_triage.check(
+                db, item.sku, snapshot.demand.sales_lines, facts, context=context, lessons=lessons, today=now.date(),
+            )
+            if findings:
+                adjusted = prepared(findings.adjusted_facts, findings.excluded, findings.one_off)
+                proposal = demand_triage.combine(proposal, adjusted, findings)
+        if demand_scenario.enabled() and proposal.get("status") != "needs_human_review":
+            stock = next(row for row in snapshot.demand.items if row.number == item.sku)
+            adjustments = demand_scenario.adjustments_for(
+                db, item.sku, description=stock.display_name, weekly_demand=facts["weekly_demand"],
+                context=context, lessons=lessons, today=now.date(),
+            )
+            extra = demand_scenario.extra_units(
+                adjustments, facts["weekly_demand"], facts["lead_time_days"], now.date(),
+            )
+            if extra:
+                def increase(day: date) -> float:
+                    return demand_scenario.daily_increase(adjustments, day)
+
+                variants = {"standard": prepared({**facts, "forecast_uplift": extra}, increase=increase)}
+                if findings:
+                    variants["adjusted"] = prepared(
+                        {**findings.adjusted_facts, "forecast_uplift": extra}, findings.excluded, findings.one_off,
+                        increase=increase,
+                    )
+                proposal = demand_scenario.combine(proposal, variants, adjustments, extra)
         results.append(_propose(db, item.sku, proposal, fetched).model_copy(update={"source": source}))
     return ReplenishmentReport(status="ok", generated_at=now, snapshot_fetched_at=fetched, results=results)
 

@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import type { AccountInfo } from "@azure/msal-browser";
 import { apiRequest } from "../api";
+import type { StockProjection } from "../types";
+import { Projection } from "./Projection";
 
 interface DelayImpactReport {
   status: "ok" | "unavailable";
@@ -24,6 +26,7 @@ interface DelayImpactReport {
     affected_sales: { order_number: string; line_no: number; due_date: string; short_quantity: string }[];
     local_shortages?: LocalShortage[];
     warnings: string[];
+    projection?: StockProjection;
   }[];
   skipped: { po_number: string; po_line_no: number; item_number: string; reason: string }[];
   locations_error?: string | null;
@@ -146,6 +149,7 @@ export function DelayImpacts({ account }: { account: AccountInfo | null }) {
                   </li>
                 ))}</ul>
               )}
+              <Projection projection={item.projection} unit={item.unit} />
               {item.local_shortages?.map((shortage) => (
                 <Transfers key={shortage.location_code} shortage={shortage} unit={item.unit} />
               ))}

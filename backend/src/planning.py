@@ -4,6 +4,7 @@ The standard API exposes none of them. They come from the item planning page in
 business-central-extension when it is published, and otherwise from the file alone.
 """
 
+import logging
 import math
 import os
 from pathlib import Path
@@ -12,6 +13,8 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from src.integrations.business_central_reader import PlanningRowView
+
+logger = logging.getLogger(__name__)
 
 MAX_BYTES = 1_000_000
 _CODE = r"^[A-Za-z0-9._\-/ ]{1,20}$"
@@ -95,6 +98,17 @@ def from_business_central(rows: list[PlanningRowView]) -> tuple[list[PlanningIte
 
 def planning_path() -> str:
     return os.getenv("REPLENISHMENT_PLANNING_FILE", "").strip()
+
+
+def merged_items(rows: list[PlanningRowView] | None) -> dict[str, PlanningItem]:
+    """Item cards, replaced by the planning file where it lists the item; a broken file is ignored."""
+    items = {item.sku: item for item in from_business_central(rows or [])[0]}
+    if planning_path():
+        try:
+            items.update({item.sku: item for item in load_planning().items})
+        except PlanningError as error:
+            logger.warning("The planning file is ignored for delay and exception options: %s", error)
+    return items
 
 
 def load_planning() -> PlanningFile:

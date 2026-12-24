@@ -70,10 +70,10 @@ flowchart TD
 | Agent | Jobs | What the model (`gpt-6-luna`) does |
 | --- | --- | --- |
 | Supervisor / Orchestrator | Plans and routes the replenishment graph in a fixed order, retries twice then escalates to a person; [exception strategist](#exception--trade-off-strategist); [decision cards](#decision-cards) | Ranks exception options; writes the plan on the demo run only |
-| Demand & Inventory | Deficit = max(0, reorder point - (on hand + incoming due within lead time)), where the reorder point is the larger of the item's own, or safety stock + max(forecast lead-time demand, open orders); [delay impact](#shipment-delay-impact); demand spike detection | Nothing |
+| Demand & Inventory | [Demand order check](#demand-order-check); [sales forecast and stock projection](#sales-forecast-and-stock-projection); [forecast increases from evidence](#forecast-increases-from-evidence); deficit = max(0, reorder point - (on hand + incoming due within lead time)), where the reorder point is the larger of the item's own, or safety stock + max(forecast lead-time demand, open orders); [delay impact](#shipment-delay-impact); demand spike detection; [order priority](#order-priority); [stockout brief](#stockout-brief) | Classifies unusual sales orders, proposes forecast increases from quoted evidence, marks which orders to protect and rewords the brief |
 | Allocation & Sourcing | Transfer and vendor ranking by cost, lead time and reliability; [transfer advice](#transfer-advice-between-locations) | Rates supplier risk, which can only lower reliability |
 | Procurement & Vendor | Draft order and unsent vendor email; [vendor confirmation check](#vendor-confirmation-check); [supplier negotiation](#supplier-negotiation) | Reads replies and recommends a counter-offer; maps the order on the demo run only, checked by code |
-| External Context & Risk | [Weather, trends and shipment tracking](#external-context-advisory); report summaries. Advisory only | Summarizes approved reports |
+| External Context & Risk | [Weather, trends and shipment tracking](#external-context-advisory); report summaries. Advisory, except for forecast increases a person includes | Summarizes approved reports |
 | Data Quality | Packing list reading and [manifest verification](#shipment-manifests-allocation-claims); [data hygiene watchdog](#data-hygiene-watchdog) | Reads packing lists; picks among hygiene fixes |
 | Policy Memory | [Lessons from rejections and edits](#root-cause-and-policy-memory) | Suggests root causes and lessons from rejection notes |
 
@@ -127,8 +127,10 @@ resource.
 The API can run a local, read-only MCP server over stdio for OpenWeatherMap,
 the Apify Google Trends actor and one **shipment tracking provider per
 shipment**: Terminal49, AfterShip or DHL. The application
-calls fixed tools; the LLM cannot choose tools, change forecasts, adjust
-quantities or authorize ERP writes. Results and provider failures appear on
+calls fixed tools; the LLM cannot choose tools, adjust quantities or authorize
+ERP writes. External data changes a forecast only through
+[forecast increases from evidence](#forecast-increases-from-evidence), which a
+person has to include. Results and provider failures appear on
 the dashboard and are included in workflow state. Missing sources and expired
 observations are flagged. The workflow still uses demo inventory and is not
 suitable for operational ordering.
@@ -251,7 +253,11 @@ The extension also publishes a read-only item planning page
 set `IM Planning Read`) used by
 [replenishment](#replenishment-from-business-central). Version 1.3 adds item
 units of measure (entity set `itemUnitsOfMeasure`, same API and permission set)
-for the [data hygiene watchdog](#data-hygiene-watchdog).
+for the [data hygiene watchdog](#data-hygiene-watchdog). Version 1.4 adds
+customer priorities and sales order comments (`customerPriorities`,
+`salesOrderComments`) for [order priority](#order-priority). Version 1.5 adds
+posted sales by location (`itemSalesHistory`) for the
+[sales forecast](#sales-forecast-and-stock-projection).
 
 The AL compiles against the BC 29.0 symbols with `CodeCop` and
 `PerTenantExtensionCop`, and has been published to the project sandbox, where the
@@ -492,7 +498,8 @@ verified manifests, location stock and vendor tiers:
 - **A, split expedited buy:** the missing quantity from the vendor tier that
   covers it best. After a price rise alone, a cheaper vendor that is no later.
 - **B, rebalance and partly backorder:** spare stock from other locations, and
-  which latest-due orders sales should be told about. Moving stock cannot fix a
+  which orders sales should be told about: the latest due, or those
+  [order priority](#order-priority) says can wait. Moving stock cannot fix a
   company-wide shortage.
 - **C, do nothing:** which orders slip and by how much. It counts as absorbable
   if nothing is short or the delay is within `EXCEPTION_ABSORB_DAYS` (default 3).
@@ -508,8 +515,37 @@ The dashboard shows the ranked matrix. Choosing is re-checked against current
 data. **A** creates a pending purchase proposal; **B** and **C** only record the
 choice, so create any transfer order in Business Central and tell sales
 yourself. The app never changes existing purchase orders, creates transfer
-orders or sends messages. Order priority is not read from Business Central: the
+orders or sends messages. Without [order priority](#order-priority), the
 latest-due order waits first.
+
+#### Order priority
+
+Set `ORDER_PRIORITY_ENABLED=true` (in Azure, `order_priority_enabled`) with the
+strategist. For a delay with two or more open sales orders, a model
+(`ORDER_PRIORITY_MODEL`, default `gpt-6-luna`) marks each order **protect**,
+**normal** or **can wait** and says why. Code then serves protected orders first
+and those that can wait last, so options A to C show who is really affected. The
+total shortage stays the same, and the model cannot change a quantity or date.
+The exception card lists the marked orders. Without a model, or if it fails, the
+latest-due order waits.
+
+The model reads the customer number, order dates, partial shipping preference and
+external document number of each order. With extension 1.4 published and
+`BC_PLANNING_API_ENABLED=true` it also reads the customer card's **Priority** (1
+is taken as the highest) and the order's comments. No names or addresses are
+read, but **comments are sent to the model service and kept in snapshots**, so
+keep personal details out of them. Other exception types keep due-date order.
+
+#### Stockout brief
+
+Set `STOCKOUT_BRIEF_ENABLED=true` (in Azure, `stockout_brief_enabled`) to add a
+two or three sentence **Why** to delay decision cards and to replenishment
+proposals. Code states the facts; a model (`STOCKOUT_BRIEF_MODEL`, default
+`gpt-6-luna`) only rewords them with placeholders that code fills in. A draft with
+its own figures is rejected and the fixed wording is shown, as it is without a
+model. Card briefs are reworded in the background within ten minutes. Item,
+order, shipment and vendor references and quantities are sent to the model
+service.
 
 Only the [planning file](#replenishment-from-business-central) can list several
 vendors per item (put the faster, for example air-freighted, one with its own
@@ -528,8 +564,10 @@ read app the `IM Planning Read` permission set and set
 vendor, then the item, then the vendor card; minimum order quantity, order
 multiple and last direct cost come from the item. A card is skipped, with a
 reason, if it is not replenished by purchase, is blocked, has no lead time or
-cost, or its vendor uses a foreign currency. Only one vendor is considered and no
-demand forecast is read. Stockkeeping units are ignored.
+cost, or its vendor uses a foreign currency. Only one vendor is considered and
+cards hold no demand forecast; see the
+[sales forecast](#sales-forecast-and-stock-projection). Stockkeeping units are
+ignored.
 
 **Planning file.** Copy
 [planning.example.json](./planning.example.json) to `planning.json` (ignored by
@@ -549,7 +587,9 @@ item:
 - available = company-wide stock + released and unreleased purchase orders due
   within that time;
 - any shortfall, raised to the minimum order quantity and order multiple,
-  becomes a pending proposal with the ranked vendor. Automated runs use no LLM.
+  becomes a pending proposal with the ranked vendor. Automated runs use no model
+  apart from the optional [order check](#demand-order-check) and
+  [supplier risk rating](#root-cause-and-policy-memory).
 
 An item is skipped, with a reason, if it is blocked or missing, uses a unit other
 than the base unit, or has an open purchase line without an expected receipt
@@ -567,6 +607,117 @@ below and, like all reads here, works only against the pinned sandbox. A slot is
 attempted once; `GET /api/replenishment/status` and the dashboard show the last
 result. The schedule only creates proposals. See
 [sandbox dispatch](#sandbox-dispatch-and-recovery) for sending an approved one.
+
+### Demand order check
+
+Set `DEMAND_TRIAGE_ENABLED=true` (in Azure, `demand_triage_enabled`). Every
+replenishment run then looks at the open sales orders within the lead time before
+it saves a proposal:
+
+| Flagged by code | When |
+| --- | --- |
+| Possible duplicate | two orders from one customer have the same quantity, and the same shipment date or external document number |
+| Unusually large | one order is at least `LARGE_ORDER_WEEKS` (default 2) weeks of the item's `weekly_demand` and, with sales history, more than three usual selling weeks; needs a figure from the planning file or the [sales forecast](#sales-forecast-and-stock-projection) |
+
+A model (`DEMAND_TRIAGE_MODEL`, default `gpt-6-luna`) classifies each one:
+
+| Category | Adjusted quantity |
+| --- | --- |
+| Continuing demand (`sustained_market_surge`) | unchanged |
+| One-off bulk order (`one_off_bulk_order`) | the order is covered on top of normal demand, so it does not use up the forecast |
+| Possible mistake or duplicate (`anomaly_or_duplicate`) | the order is left out |
+
+With a one-off order the reorder point is safety stock + the one-off quantity +
+the larger of forecast lead-time demand and the other open orders. Without a
+model, or if it fails, duplicates count as possible mistakes and large orders as
+possibly one-off.
+
+The proposal keeps the **standard** quantity, with every order counted as entered.
+If the adjusted quantity differs, the approval queue shows both and you must
+choose one to approve. When only the adjusted figure needs stock, the proposal
+shows that one and says so. No order is changed in Business Central. If the
+flagged orders change, a pending proposal is replaced, and an earlier rejection no
+longer pauses replenishment for that item. Delay decision cards and the exception
+strategist do not use this check.
+
+The model receives customer numbers, order quantities, dates and external document
+numbers, but no names, addresses or contact details. Each new set of flagged
+orders is sent once.
+
+### Sales forecast and stock projection
+
+Set `DEMAND_FORECAST_ENABLED=true` (in Azure, `demand_forecast_enabled`). Both
+parts are calculated by code; no model is used.
+
+**Forecast.** Each sync reads `FORECAST_HISTORY_WEEKS` (default 26, 4-104) of
+posted sales, net of returns, per item and week. With extension 1.5 published and
+`BC_PLANNING_API_ENABLED=true` they are kept per location; otherwise the item
+ledger gives company totals. Complete weeks since the first sale are smoothed with
+exponential smoothing, after capping any week above three times the usual selling
+week, so a one-off bulk sale does not raise later weeks. At least four weeks are
+needed.
+
+An item without a `weekly_demand` in the planning file, including every item
+planned from its BC card, is then planned on the forecast, rounded up. This
+**changes proposal quantities**. A planning-file figure still wins. Replenishment
+nets company-wide, so per-location forecasts are shown in the proposal data but
+do not change quantities.
+
+**Projection.** Proposals, delay impact, decision cards and delay exceptions show
+stock day by day over the lead time: on hand, plus open receipts on their latest
+expected date (the carrier's for a late, verified shipment), less open sales
+orders and the forecast. Orders use up their week's forecast, so the two are not
+added; one-off orders are. Each shortfall below safety stock is labelled:
+
+| Label | Meaning |
+| --- | --- |
+| Temporary gap | later supply lifts stock back to safety stock, so only the gap needs covering |
+| Structural shortfall | stock does not recover within the period, so more has to be ordered |
+
+The projection is advice: proposal quantities still use the reorder point with
+Business Central's expected dates. Reservations are not subtracted separately,
+because the open orders are already counted.
+
+### Forecast increases from evidence
+
+Set `DEMAND_SCENARIOS_ENABLED=true` (in Azure, `demand_scenarios_enabled`) with a
+[model service](#models). On each replenishment run, items with forecast demand
+get temporary increases proposed from:
+
+| Evidence | Applies to | Latest day it can cover |
+| --- | --- | --- |
+| Severe or extreme weather forecast | any item the model judges affected | the forecast day |
+| Search-interest jump | the item the keyword is mapped to | 14 days ahead |
+| Uploaded report tagged with the item | that item | the report's expiry, at most 90 days |
+
+The model (`DEMAND_SCENARIO_MODEL`, default `gpt-6-luna`) only picks **low**,
+**medium** or **high** (+5%, +10% or +20%), the days, and a quote. Code keeps an
+increase only if the quote is in the cited evidence, limits its days, applies the
+largest increase per day rather than adding them, and raises forecast demand only,
+never safety stock or orders. Nothing is lowered.
+
+The proposal keeps its base quantity. The approval queue shows the evidence and a
+tick box, **Include the forecast increase**, with the higher quantity. If only the
+higher figure needs stock, the proposal says so and approving requires the tick;
+rejecting it does not pause replenishment. The model is asked once for each set of
+evidence; decision cards and the exception strategist do not use these increases.
+
+Upload a report with its item numbers, for example in the API's `/docs`:
+
+```json
+{
+  "source": "Regional retail bulletin",
+  "observed_at": "2026-12-24T09:00:00+01:00",
+  "expires_at": "2027-01-10T00:00:00+01:00",
+  "text": "Retailers expect a heatwave promotion from 2 January.",
+  "approved_and_sanitized": true,
+  "item_numbers": ["1000"]
+}
+```
+
+Reports need `EXTERNAL_CONTEXT_LLM_ENABLED=true` to be accepted, and only their
+quoted sentences count as evidence. Weather and trend evidence need
+[external context](#external-context-advisory) with OpenWeather and Apify keys.
 
 ### Business Central change notifications
 
