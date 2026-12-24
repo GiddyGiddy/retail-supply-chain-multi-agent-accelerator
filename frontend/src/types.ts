@@ -16,6 +16,7 @@ export interface DispatchTarget {
   company_id: string;
   replenishment_dispatch: boolean;
   vendor_confirmation?: boolean;
+  policy_memory?: boolean;
 }
 
 export interface VendorConfirmationCheck {

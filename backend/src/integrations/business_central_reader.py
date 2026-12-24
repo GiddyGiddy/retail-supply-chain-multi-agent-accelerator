@@ -36,6 +36,10 @@ class BusinessCentralReadConfigError(BusinessCentralReadError):
     """The read-only integration is disabled or misconfigured."""
 
 
+class BusinessCentralOrderNotFound(BusinessCentralReadError):
+    """The purchase order is gone: deleted, or posted and removed by Business Central."""
+
+
 @dataclass(frozen=True)
 class BusinessCentralReadConfig:
     tenant_id: str
@@ -288,6 +292,7 @@ class PurchaseOrderDetail(BaseModel):
 
     number: str
     status: str
+    vendor_number: str = ""
     currency_code: str = ""
     requested_date: date | None = None
     lines: list[_DetailLine]
@@ -495,21 +500,22 @@ class BusinessCentralReadClient:
         try:
             url = f"{self.config.company_url}/purchaseOrders({UUID(order_id)})"
             response = self._http.get(url, headers={"Authorization": f"Bearer {token}"}, params={
-                "$select": "number,status,currencyCode,requestedReceiptDate",
+                "$select": "number,status,vendorNumber,currencyCode,requestedReceiptDate",
                 "$expand": (
                     "purchaseOrderLines($select=lineType,lineObjectNumber,quantity,directUnitCost,"
                     "unitOfMeasureCode,expectedReceiptDate)"
                 ),
             })
             if response.status_code == 404:
-                raise BusinessCentralReadError("The purchase order no longer exists in Business Central")
+                raise BusinessCentralOrderNotFound("The purchase order no longer exists in Business Central")
             response.raise_for_status()
             body = json.loads(response.content, parse_float=Decimal)
             rows = body["purchaseOrderLines"]
             if "purchaseOrderLines@odata.nextLink" in body:
                 raise BusinessCentralReadError("Business Central returned incomplete order lines")
             return PurchaseOrderDetail(
-                number=body["number"], status=body["status"], currency_code=body.get("currencyCode") or "",
+                number=body["number"], status=body["status"], vendor_number=body.get("vendorNumber") or "",
+                currency_code=body.get("currencyCode") or "",
                 requested_date=body.get("requestedReceiptDate"),
                 lines=[_DetailLine.model_validate(row) for row in rows if row.get("lineType") == "Item"],
             )

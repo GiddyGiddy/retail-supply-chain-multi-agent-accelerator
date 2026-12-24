@@ -43,6 +43,8 @@ class SupplyChainState(TypedDict, total=False):
     erp_po_number: str
     procurement_notes: str
     supplier_notes: dict[str, str]
+    # Lessons from earlier approver decisions; context for the agents, never master data.
+    policy_lessons: list[dict[str, Any]]
     po_mapping_source: str
     po_mapping_overrides: list[str]
     po_mapping_warning: str

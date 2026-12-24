@@ -86,6 +86,53 @@ class ExceptionCase(Base):
     approval_id: Mapped[str | None] = mapped_column(ForeignKey("approvals.id"), nullable=True)
 
 
+class PolicyObservation(Base):
+    """One approver action on a proposal: a rejection, or what became of its draft in Business Central."""
+
+    __tablename__ = "policy_observations"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    approval_id: Mapped[str] = mapped_column(ForeignKey("approvals.id"), nullable=False, unique=True)
+    # watching (draft not released yet), queued, analyzing, learned
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="queued", index=True)
+    # pending, rejected, edited, released_unchanged, deleted, unknown
+    outcome: Mapped[str] = mapped_column(String(30), nullable=False)
+    proposed: Mapped[dict] = mapped_column(JSON, nullable=False)
+    # The draft as Business Central created it; it may set its own dates.
+    baseline: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    final: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    changes: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    root_cause: Mapped[str | None] = mapped_column(Text, nullable=True)
+    decided_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+
+
+class PolicyLesson(Base):
+    """An operational lesson from approver actions. Context for later runs; it changes no master data."""
+
+    __tablename__ = "policy_lessons"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    key: Mapped[str] = mapped_column(String(200), nullable=False, unique=True)
+    category: Mapped[str] = mapped_column(String(30), nullable=False)
+    item_number: Mapped[str | None] = mapped_column(String(100), nullable=True, index=True)
+    vendor_id: Mapped[str | None] = mapped_column(String(50), nullable=True, index=True)
+    quarter: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    statement: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    evidence: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    contrary: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="active")
+    retracted_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+
+
 class VendorConfirmationCheck(Base):
     """What a supplier confirmed compared with the draft order. The pasted text is not stored."""
 

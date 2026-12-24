@@ -31,6 +31,7 @@ from src.integrations.business_central_reader import OpenPurchaseOrders
 from src.manifests import ManifestScope, current_manifests, manifest_scope_from_env
 from src.models import BusinessCentralOrderSnapshot, ExceptionCase
 from src.open_proposals import find_open_proposal, lock_item_location
+from src.policy_memory import relevant_lessons
 
 logger = logging.getLogger(__name__)
 
@@ -278,11 +279,15 @@ def _bundle(
     proposal = None if existing is None else {
         "status": existing.status, "quantity": existing.payload.get("reorder_quantity"),
     }
+    item_planning = planning_items(db, scope)[0].get(case.item_number)
     facts, options = build(
-        case.kind, case.item_number, case.trigger, snapshot=snapshot,
-        planning=planning_items(db, scope)[0].get(case.item_number), impact=impact, manifests=manifests,
-        open_proposal=proposal, today=now.date(),
+        case.kind, case.item_number, case.trigger, snapshot=snapshot, planning=item_planning, impact=impact,
+        manifests=manifests, open_proposal=proposal, today=now.date(),
     )
+    vendors = [vendor.vendor_id for vendor in item_planning.vendors] if item_planning else []
+    lessons = relevant_lessons(db, case.item_number, [*vendors, case.trigger.get("vendor_id")])
+    if lessons:
+        facts["policy_lessons"] = lessons
     return facts, options, saved.id
 
 
@@ -413,7 +418,8 @@ def decide(
                 f"chosen as option A for a {case.kind.replace('_', ' ')} exception. "
                 f"Delivery cost {option['currency']} {option['delivery_cost']:.2f} is not in the order total."
             ),
-            snapshot_id=snapshot_id, extra={"exception_case_id": case.id},
+            snapshot_id=snapshot_id,
+            extra={"exception_case_id": case.id, "policy_lessons": case.facts.get("policy_lessons", [])},
         )
         db.add(approval)
         db.flush()

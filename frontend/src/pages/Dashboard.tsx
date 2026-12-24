@@ -5,6 +5,7 @@ import { AgentStatus } from "../components/AgentStatus";
 import { DecisionCards } from "../components/DecisionCards";
 import { DelayImpacts } from "../components/DelayImpacts";
 import { ExceptionStrategies } from "../components/ExceptionStrategies";
+import { PolicyMemory } from "../components/PolicyMemory";
 import { Replenishment } from "../components/Replenishment";
 import { SandboxPurchaseOrders } from "../components/SandboxPurchaseOrders";
 import { useApprovals } from "../hooks/useApprovals";
@@ -113,6 +114,7 @@ export function Dashboard({ account }: DashboardProps) {
       <ExceptionStrategies account={account} onProposal={() => void refresh()} />
       <DecisionCards account={account} onProposal={() => void refresh()} />
       <Replenishment account={account} onEvaluated={() => void refresh()} />
+      <PolicyMemory account={account} />
       <section className="card">
         <p className="eyebrow">EXTERNAL CONTEXT · ADVISORY ONLY</p>
         <h2>Weather, trends and shipments</h2>

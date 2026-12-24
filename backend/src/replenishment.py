@@ -27,6 +27,7 @@ from src.open_proposals import find_open_proposal, lock_item_location, recently_
 from src.planning import (
     PlanningError, PlanningFile, PlanningItem, from_business_central, load_planning, planning_path,
 )
+from src.policy_memory import relevant_lessons
 
 logger = logging.getLogger(__name__)
 
@@ -245,7 +246,8 @@ def evaluate(
         except _Skip as reason:
             results.append(ItemResult(sku=item.sku, outcome="skipped", message=str(reason), source=source))
             continue
-        proposal = run_supply_chain_workflow(COMMAND, external_context=context, inputs=facts)
+        lessons = relevant_lessons(db, item.sku, [vendor.vendor_id for vendor in item.vendors])
+        proposal = run_supply_chain_workflow(COMMAND, external_context=context, inputs=facts, lessons=lessons)
         proposal["planning_snapshot_id"] = saved.id
         proposal["planning_source"] = source
         results.append(_propose(db, item.sku, proposal, fetched).model_copy(update={"source": source}))

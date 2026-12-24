@@ -26,7 +26,11 @@ export interface ExceptionCase {
   error: string | null;
   choice: OptionKey | null;
   decided_by: string | null;
-  facts: { unit: string; position: { units_short: string; first_short_date: string | null } } | null;
+  facts: {
+    unit: string;
+    position: { units_short: string; first_short_date: string | null };
+    policy_lessons?: { id: string; statement: string }[];
+  } | null;
   options: MitigationOption[] | null;
   analysis: {
     summary: string;
@@ -68,6 +72,11 @@ function Matrix({ entry, busy, onChoose }: {
         {analysis.source === "llm" ? `Ranked by the ${analysis.model} supervisor.` : "Ranked by fixed rules."}
         {analysis.note && ` ${analysis.note}`} Figures are calculated by the application; check the rationale against them.
       </p>
+      {facts.policy_lessons && (
+        <p className="muted">
+          From past decisions: {facts.policy_lessons.map((lesson) => lesson.statement).join(" ")}
+        </p>
+      )}
       <div className="table-wrap">
       <table className="table-compact">
         <thead>

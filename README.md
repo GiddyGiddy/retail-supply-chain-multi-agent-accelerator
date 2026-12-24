@@ -565,6 +565,43 @@ snapshot per company, snapshots that manifest lines were verified against, those
 behind pending or approved proposals, and the last run record. Deletion is
 permanent; restoring needs a database backup.
 
+### Root-cause and policy memory
+
+Set `POLICY_MEMORY_ENABLED=true` (in Azure, `policy_memory_enabled`). The app then
+learns from what approvers do:
+
+- **Rejection:** the approval queue asks for an optional reason.
+- **Edit before release:** each draft PO the app creates is read from Business
+  Central every ten minutes until it is released. Its vendor, quantity and unit
+  price are compared with the proposal, and its expected date with the draft as
+  Business Central first created it.
+- **Deleted draft:** counted as a rejection if the draft was seen within the hour
+  before. Otherwise it may have been posted while the app was not watching, so
+  nothing is learned.
+
+Code works out what changed and words every lesson. A cut or date that matches a
+[supplier confirmation](#vendor-confirmation-check) is put down to the vendor, not
+the approver. A lesson counts the actions behind it, and an order released
+unchanged counts against a cap or vendor switch it contradicts; once outweighed it
+is no longer used. With a model (`POLICY_CRITIC_MODEL`, default `gpt-6-luna`), each
+rejection or edit also gets a likely root cause, shown to people only, and a
+rejection note can add a lesson if the model quotes the note exactly. Notes are sent
+to the model service, so keep personal details out of them.
+
+Active lessons about an item or its vendors are given as context to:
+
+| Reader | Effect |
+| --- | --- |
+| Allocation & Sourcing | the risk rating may lower a vendor's reliability (by at most 0.3) using lessons about that vendor. This adds a model call to automated replenishment |
+| Orchestrator planner | read with the objective of a manual supervisor run |
+| Exception strategist | weighed when ranking the options |
+| Approvers | shown on proposals and exception cards |
+
+Lessons never change quantities, prices, planning data or Business Central; a
+recorded quantity cap is advice, not a limit. The **Policy memory** panel on the
+dashboard lists lessons and recent actions, and lets an approver retract or
+restore a lesson. The existing rejection cooldown still applies.
+
 ### Read-only sandbox purchase orders
 
 The dashboard's **Load open PO lines** button calls

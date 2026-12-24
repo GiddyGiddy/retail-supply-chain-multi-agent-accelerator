@@ -68,9 +68,13 @@ DEMO_INPUTS: SupplyChainState = {
 
 
 def run_supply_chain_workflow(
-    command: str | None = None, *, external_context: dict | None = None, inputs: SupplyChainState | None = None
+    command: str | None = None, *, external_context: dict | None = None, inputs: SupplyChainState | None = None,
+    lessons: list[dict] | None = None,
 ) -> SupplyChainState:
-    """Run the graph on the supplied facts, or on the built-in demo facts when none are given."""
+    """Run the graph on the supplied facts, or on the built-in demo facts when none are given.
+
+    lessons are what earlier approver decisions taught; agents read them as context only.
+    """
     return supply_chain_graph.invoke(
         {
             "command": command or "Create a replenishment recommendation for the supplied inventory.",
@@ -78,5 +82,6 @@ def run_supply_chain_workflow(
                 "status": "unavailable", "reason": "External context was not provided", "sources": []
             },
             **(DEMO_INPUTS if inputs is None else inputs),
+            **({"policy_lessons": lessons} if lessons else {}),
         }
     )

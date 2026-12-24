@@ -62,12 +62,20 @@ export function ApprovalQueue({ account }: ApprovalQueueProps) {
   }, [account]);
 
   async function decide(id: string, decision: "approved" | "rejected") {
+    let notes: string | null = "";
+    if (decision === "rejected" && target?.policy_memory) {
+      notes = window.prompt(
+        "Why are you rejecting this? Optional; used as a lesson for later proposals and sent to the model service. " +
+        "Do not include personal or sensitive information.",
+      );
+      if (notes === null) return;
+    }
     setBusyId(id);
     setNotice("");
     try {
       await apiRequest(`/api/approvals/${id}/decision`, account, {
         method: "POST",
-        body: JSON.stringify({ decision }),
+        body: JSON.stringify({ decision, ...(notes.trim() && { notes: notes.trim() }) }),
       });
       setNotice(`Proposal ${decision}.`);
       await refresh();
