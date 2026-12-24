@@ -20,7 +20,9 @@
           "lead_time_days": 3,
           "min_order_quantity": 1,
           "delivery_cost": 40,
-          "on_time_rate": 0.95
+          "on_time_rate": 0.95,
+          "max_order_quantity": 500,
+          "shipping_mode": "air"
         }
       ]
     }

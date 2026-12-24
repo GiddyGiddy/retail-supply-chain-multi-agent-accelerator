@@ -6,11 +6,11 @@ from sqlalchemy import select
 
 import src.app as api_app
 import test_allocation_validation as allocation_tests
-from src.integrations.business_central_reader import BusinessCentralReadClient
+from src.integrations.business_central_reader import BusinessCentralReadClient, BusinessCentralReadError
 from src.models import (
     Approval, BusinessCentralOrderSnapshot, PurchaseOrderDispatch, PurchaseOrderDispatchAttempt, ReplenishmentRun,
 )
-from src.planning import PlanningError, load_planning
+from src.planning import PlanningError, from_business_central, load_planning
 from src.demand_inventory.replenishment import run_scheduled
 from test_allocation_validation import _store_snapshot
 from test_business_central_reader import CLIENT, COMPANY, TENANT, _line, _order
@@ -264,6 +264,98 @@ def test_stale_snapshot_and_invalid_planning_file_stop_evaluation(api, planning)
     planning(_item("SKU-1"), _item("SKU-1"))
     with pytest.raises(PlanningError, match="only once"):
         load_planning()
+
+
+def _card_row(**overrides):
+    """One row of the extension's item planning page."""
+    return {
+        "number": "SKU-1", "vendor_number": "CARD", "reorder_point": "0", "safety_stock": "50",
+        "minimum_order_quantity": "0", "order_multiple": "0", "last_direct_cost": "4", "lead_time_days": 14,
+        "vendor_currency": "", "local_currency": "EUR", "purchased": True, "ordering_blocked": False, **overrides,
+    }
+
+
+def test_catalog_vendors_with_a_current_price_become_alternatives_without_changing_the_quantity(api, monkeypatch):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("REPLENISHMENT_PLANNING_FILE", raising=False)
+    monkeypatch.setenv("BC_PLANNING_API_ENABLED", "true")
+    client, sessions = api
+
+    def vendor(number, lead=5, blocked=False):
+        return {"item_number": "SKU-1", "vendor_number": number, "lead_time_days": lead, "blocked": blocked}
+
+    def price(number, cost, **overrides):
+        return {
+            "item_number": "SKU-1", "vendor_number": number, "minimum_quantity": "0", "unit_cost": cost,
+            "starting_date": "0001-01-01", "ending_date": "0001-01-01", **overrides,
+        }
+
+    # Due after the card vendor's 14 days, but within the slow alternative's 60.
+    snapshot = _bc(stock="10", open_lines=[_po_line(quantity=25, due=30)])
+    snapshot["demand"].update(
+        planning_rows=[_card_row()],
+        item_vendors=[vendor("SLOW", lead=60), vendor("BLOCKED", blocked=True), vendor("EXPIRED"),
+                      vendor("DOLLAR"), vendor("NO-PRICE")],
+        purchase_prices=[
+            price("CARD", "3"), price("SLOW", "1"), price("BLOCKED", "1"),
+            price("EXPIRED", "1", ending_date=_day(-1)), price("DOLLAR", "1", currency_code="USD"),
+        ],
+    )
+    _store_snapshot(sessions, snapshot)
+
+    assert _evaluate(client)["results"][0]["quantity"] == 40
+
+    payload = _approvals(sessions)[0].payload
+    ranking = payload["sourcing_analysis"]["ranking"]
+    # The card vendor is priced at its current purchase price, not the last direct cost.
+    assert {(c["source_id"], c["unit_cost"]) for c in ranking} == {("CARD", 3.0), ("SLOW", 1.0)}
+    assert payload["selected_vendor_id"] == "SLOW"
+
+
+def test_the_vendor_catalog_is_read_for_planned_items_and_is_optional(monkeypatch):
+    published = True
+
+    def pages(self, path, token, **options):
+        if path == "itemPlanningParameters":
+            return [{
+                "number": "SKU-1", "vendorNumber": "CARD", "reorderPoint": 0, "safetyStockQuantity": 5,
+                "minimumOrderQuantity": 0, "orderMultiple": 0, "lastDirectCost": 4, "leadTimeDays": 14,
+                "vendorCurrencyCode": "", "localCurrencyCode": "EUR", "purchased": True, "orderingBlocked": False,
+            }]
+        if path in ("itemVendors", "purchasePrices") and not published:
+            raise BusinessCentralReadError("not published")
+        if path == "itemVendors":
+            return [{"itemNumber": item, "vendorNumber": "V2", "leadTimeDays": 5, "blocked": False}
+                    for item in ("SKU-1", "OTHER")]
+        if path == "purchasePrices":
+            return [{
+                "itemNumber": "SKU-1", "vendorNumber": "V2", "minimumQuantity": 100, "directUnitCost": 2.5,
+                "startingDate": "0001-01-01", "endingDate": "0001-01-01",
+            }]
+        return []
+
+    monkeypatch.setattr(BusinessCentralReadClient, "_access_token", lambda self: "token")
+    monkeypatch.setattr(BusinessCentralReadClient, "_pages", pages)
+    config = api_app.BusinessCentralReadConfig(
+        tenant_id=TENANT, client_id=CLIENT, client_secret="s", company_id=COMPANY, environment="Sandbox",
+        enabled=True, planning_api=True,
+    )
+
+    with BusinessCentralReadClient(config) as client:
+        demand = client.read_demand(set())
+
+    assert [entry.item_number for entry in demand.item_vendors] == ["SKU-1"]
+    [item], _ = from_business_central(demand.planning_rows, demand)
+    # Its price starts at 100 units, so that is the least this vendor is ordered for.
+    assert [(v.vendor_id, v.unit_cost, v.min_order_quantity) for v in item.vendors] == [
+        ("CARD", 4.0, 1), ("V2", 2.5, 100),
+    ]
+
+    published = False
+    with BusinessCentralReadClient(config) as client:
+        demand = client.read_demand(set())
+
+    assert demand.vendor_offers_error and demand.planning_rows and not demand.item_vendors
 
 
 def test_scheduled_run_syncs_planned_items_once_per_slot(api, planning, monkeypatch):

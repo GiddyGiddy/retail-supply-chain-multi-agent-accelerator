@@ -137,6 +137,32 @@ def test_the_model_ranks_and_picks_a_tier_but_cannot_change_figures(api, monkeyp
     assert decided.status_code == 200, decided.text
 
 
+def test_a_preferred_vendor_gets_its_best_shipping_mode_and_capacity_is_respected(api, monkeypatch, tmp_path):
+    path = tmp_path / "planning.json"
+    path.write_text(json.dumps({"items": [{
+        "sku": "SKU-4401", "safety_stock": 20, "currency": "EUR",
+        "vendors": [
+            _vendor("FAST", 6, 5),
+            {**_vendor("BEST", 7, 3, delivery=30), "shipping_mode": "air"},
+            {**_vendor("BEST", 7, 4), "shipping_mode": "sea"},
+            {**_vendor("SMALL", 1, 1), "max_order_quantity": 50},
+        ],
+    }]}), encoding="utf-8")
+    client, sessions = _delayed(api)
+    _model(monkeypatch, _ranking("A", "C", "B", preferred_vendor_id="BEST"))
+
+    analyze_queued(sessions)
+
+    [case] = _cases(client)
+    a = _options(case)["A"]
+    assert (a["vendor_id"], a["shipping_mode"], a["total"]) == ("BEST", "sea", 700.0)
+    assert "SMALL" not in [tier["vendor_id"] for tier in a["tiers"]]  # 100 are needed
+    client.post(f"/api/exceptions/{case['id']}/decision", json={"option": "A", "version": case["version"]})
+    with sessions() as db:
+        [approval] = db.scalars(select(Approval)).all()
+        assert "Ship by sea: tell the vendor" in approval.summary
+
+
 def test_an_unusable_model_answer_falls_back_to_rules(api, monkeypatch):
     client, sessions = _delayed(api)
     _model(monkeypatch, _ranking("A", "A", "B"))

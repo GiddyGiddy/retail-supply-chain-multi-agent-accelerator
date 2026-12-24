@@ -127,7 +127,7 @@ def _facts(item: PlanningItem, snapshot: OpenPurchaseOrders, today: date) -> Sup
         "item_reorder_point": item.reorder_point,
         "weekly_demand": weekly,
         # The slowest vendor sets the window that existing supply has to cover.
-        "lead_time_days": max(vendor.lead_time_days for vendor in item.vendors),
+        "lead_time_days": item.lead_time_days,
         "incoming_supply": incoming,
         "committed_demand": committed,
         "cost_currency": item.currency,
@@ -318,7 +318,9 @@ def evaluate(
         return unavailable("The snapshot has no Business Central planning data. Load open PO lines again.", fetched)
 
     overrides = {item.sku: item for item in planning.items} if planning else {}
-    from_bc, problems = from_business_central([row for row in rows or [] if row.number not in overrides])
+    from_bc, problems = from_business_central(
+        [row for row in rows or [] if row.number not in overrides], snapshot.demand, now.date(),
+    )
     results = [
         ItemResult(sku=sku, outcome="skipped", message=message, source="business_central")
         for sku, message in problems.items()
@@ -343,16 +345,20 @@ def evaluate(
             inputs: SupplyChainState, excluded: set[str] = frozenset(), one_off: set[str] = frozenset(),
             increase: Callable[[date], float] | None = None,
         ) -> SupplyChainState:
+            projection = _project(
+                item, snapshot, impacts.get(item.sku), now.date(), excluded=excluded, one_off=one_off,
+                increase=increase,
+            ) if forecasting else None
+            if projection and projection["stockout_from"]:
+                # Known before sourcing, so vendors that arrive in time rank first.
+                inputs = {**inputs, "needed_by": projection["stockout_from"], "as_of": now.date().isoformat()}
             proposal = run_supply_chain_workflow(COMMAND, external_context=context, inputs=inputs, lessons=lessons)
             proposal.update(planning_snapshot_id=saved.id, planning_source=source)
             if history := proposal.get("demand_forecast"):
                 proposal["summary"] += (
                     f" Demand forecast: {history['weekly']} a week from {history['weeks']} weeks of sales history."
                 )
-            if forecasting and (projection := _project(
-                item, snapshot, impacts.get(item.sku), now.date(), excluded=excluded, one_off=one_off,
-                increase=increase,
-            )):
+            if projection:
                 proposal["projection"] = projection
             return proposal
 

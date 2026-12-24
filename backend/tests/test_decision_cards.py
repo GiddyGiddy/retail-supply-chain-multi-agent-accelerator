@@ -1,3 +1,4 @@
+import json
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
@@ -72,6 +73,28 @@ def test_buying_creates_a_sendable_proposal_once(api):
         assert _validated_draft(dispatch)["lines"][0]["quantity"] == 250
     # The same shortage does not come back as a new card.
     assert [c["status"] for c in _cards(client)] == ["decided"]
+
+
+def test_a_bought_card_shows_freight_but_keeps_it_out_of_the_order_total(api, monkeypatch, tmp_path):
+    path = tmp_path / "planning.json"
+    path.write_text(json.dumps({"items": [{
+        "sku": "SKU-4401", "safety_stock": 50, "currency": "EUR", "vendors": [{
+            "vendor_id": "10000", "unit_cost": 4, "lead_time_days": 7, "min_order_quantity": 250,
+            "delivery_cost": 20,
+        }],
+    }]}), encoding="utf-8")
+    monkeypatch.setenv("REPLENISHMENT_PLANNING_FILE", str(path))
+    client, sessions = _prepare(api, _short_snapshot())
+    _track(sessions, ocean=20)
+    [card] = _cards(client)
+
+    assert card["content"]["buy"]["total"] == 1020.0
+    client.post(f"/api/decision-cards/{card['id']}/decision", json={"choice": "buy", "version": card["version"]})
+
+    with sessions() as db:
+        [approval] = db.scalars(select(Approval)).all()
+        assert approval.payload["total_estimated_cost"] == 1000.0
+        assert "Delivery cost EUR 20.00 is not in the order total." in approval.summary
 
 
 def test_expedite_needs_figures_and_an_unused_card_expires(api):

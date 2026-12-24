@@ -52,20 +52,30 @@ def planning_items(db: Session, scope: ManifestScope) -> tuple[dict[str, Plannin
     """Vendor data with the same precedence as replenishment: planning file, then item card."""
     saved = latest_snapshot(db, scope)
     snapshot = OpenPurchaseOrders.model_validate(saved.snapshot) if saved else None
-    rows = snapshot.demand.planning_rows if snapshot and snapshot.demand else None
-    return merged_items(rows), saved.id if saved else ""
+    return merged_items(snapshot.demand if snapshot else None), saved.id if saved else ""
 
 
 def _buy(item: PlanningItem | None, short: Decimal, first_short: date, covered: date | None, today: date) -> dict:
     if item is None:
         return {"available": False, "reason": "No vendor, lead time or cost for this item."}
-    vendor = min(item.vendors, key=lambda option: (option.lead_time_days, option.unit_cost))
-    quantity = max(math.ceil(short), vendor.min_order_quantity)
-    quantity = math.ceil(quantity / vendor.order_multiple) * vendor.order_multiple
-    total = round(quantity * vendor.unit_cost, 2)
+
+    def order(option) -> tuple[int, float]:
+        quantity = max(math.ceil(short), option.min_order_quantity)
+        quantity = math.ceil(quantity / option.order_multiple) * option.order_multiple
+        return quantity, round(quantity * option.unit_cost + option.delivery_cost, 2)
+
+    able = [
+        option for option in item.vendors
+        if option.max_order_quantity is None or order(option)[0] <= option.max_order_quantity
+    ]
+    if not able:
+        return {"available": False, "reason": "No vendor can supply this quantity in one order."}
+    vendor = min(able, key=lambda option: (option.lead_time_days, order(option)[1]))
+    quantity, total = order(vendor)
     arrives = today + timedelta(days=vendor.lead_time_days)
     return {
         "available": True, "vendor_id": vendor.vendor_id, "quantity": quantity, "unit_cost": vendor.unit_cost,
+        "delivery_cost": vendor.delivery_cost, "shipping_mode": vendor.shipping_mode,
         "currency": item.currency, "total": total, "lead_time_days": vendor.lead_time_days,
         "arrives": arrives.isoformat(), "in_time": arrives <= first_short,
         # A new order that lands after the late one changes nothing.
@@ -212,6 +222,8 @@ def purchase_proposal(
     extra: dict[str, Any],
 ) -> Approval:
     """A pending vendor proposal for figures a person chose; it still needs approval."""
+    if mode := buy.get("shipping_mode"):
+        reason += f" Ship by {mode}: tell the vendor, the order does not carry it."
     state = {
         "sku": sku, "reorder_quantity": buy["quantity"], "unit_cost": buy["unit_cost"],
         "selected_vendor_id": buy["vendor_id"], "warehouse_id": None, "cost_currency": buy["currency"],
@@ -228,11 +240,14 @@ def purchase_proposal(
 
 
 def _proposal(card: DecisionCard, snapshot_id: str, lessons: list[dict[str, Any]]) -> Approval:
+    buy = card.content["buy"]
+    freight = buy.get("delivery_cost")
     return purchase_proposal(
-        card.item_number, card.content["unit"], card.content["buy"], title=f"Delay cover: {card.item_number}",
+        card.item_number, card.content["unit"], buy, title=f"Delay cover: {card.item_number}",
         reason=(
             f"chosen on a delay decision card: short {card.content['short_quantity']} "
             f"from {card.content['first_short_date']}. The delayed order still arrives."
+            + (f" Delivery cost {buy['currency']} {freight:.2f} is not in the order total." if freight else "")
         ),
         snapshot_id=snapshot_id, extra={
             "decision_card_id": card.id, "policy_lessons": lessons,

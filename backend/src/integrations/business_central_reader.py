@@ -244,6 +244,33 @@ class PlanningRowView(BaseModel):
     ordering_blocked: StrictBool = Field(alias="orderingBlocked")
 
 
+class ItemVendorView(BaseModel):
+    """One entry of an item's vendor catalog, from extension 1.6."""
+
+    model_config = ConfigDict(populate_by_name=True)
+    item_number: str = Field(alias="itemNumber")
+    vendor_number: str = Field(min_length=1, alias="vendorNumber")
+    # -1 means Business Central has no lead time for this vendor and item.
+    lead_time_days: StrictInt = Field(alias="leadTimeDays")
+    blocked: StrictBool
+
+
+class PurchasePriceView(BaseModel):
+    """One purchase price of a vendor for an item, from extension 1.6."""
+
+    model_config = ConfigDict(populate_by_name=True, allow_inf_nan=False)
+    item_number: str = Field(alias="itemNumber")
+    vendor_number: str = Field(alias="vendorNumber")
+    variant_code: str = Field(default="", alias="variantCode")
+    unit_of_measure: str = Field(default="", alias="unitOfMeasureCode")
+    # "" is the company's local currency.
+    currency_code: str = Field(default="", alias="currencyCode")
+    minimum_quantity: Decimal = Field(alias="minimumQuantity")
+    unit_cost: Decimal = Field(alias="directUnitCost")
+    starting_date: date | None = Field(default=None, alias="startingDate")
+    ending_date: date | None = Field(default=None, alias="endingDate")
+
+
 class LocationStockView(BaseModel):
     model_config = ConfigDict(populate_by_name=True, allow_inf_nan=False)
     item_number: str = Field(alias="itemNumber")
@@ -312,6 +339,10 @@ class DemandSnapshot(BaseModel):
     unreleased_receipts: list[PurchaseOrderLineView] = Field(default_factory=list)
     # None means the planning page was not read, which differs from "no planned items".
     planning_rows: list[PlanningRowView] | None = None
+    # From extension 1.6: further vendors of the planned items and what they charge.
+    item_vendors: list[ItemVendorView] = Field(default_factory=list)
+    purchase_prices: list[PurchasePriceView] = Field(default_factory=list)
+    vendor_offers_error: str | None = None
     locations: LocationSnapshot | None = None
     locations_error: str | None = None
     # From extension 1.4, for order priority.
@@ -489,6 +520,23 @@ class BusinessCentralReadClient:
             raise BusinessCentralReadError("Business Central planned item limit reached; results are incomplete")
         return planned
 
+    def _vendor_offers(
+        self, token: str, item_numbers: set[str],
+    ) -> tuple[list[ItemVendorView], list[PurchasePriceView]]:
+        """Vendor catalog and purchase prices of the planned items, from extension 1.6."""
+
+        def page(path: str, model: type[BaseModel]) -> list:
+            return [
+                model.model_validate(raw)
+                for raw in self._pages(path, token, fields=None, base=self.config.planning_url)
+                if raw.get("itemNumber") in item_numbers
+            ]
+
+        try:
+            return page("itemVendors", ItemVendorView), page("purchasePrices", PurchasePriceView)
+        except ValidationError as error:
+            raise BusinessCentralReadError("Business Central returned invalid vendor data") from error
+
     def _locations(self, token: str, item_numbers: set[str]) -> LocationSnapshot:
         """Stock and movements per location, from the extension's read-only API objects."""
 
@@ -570,6 +618,14 @@ class BusinessCentralReadClient:
                         ))
         except ValidationError as error:
             raise BusinessCentralReadError("Business Central returned invalid stock or sales data") from error
+        item_vendors, prices, offers_error = [], [], None
+        if planning_rows:
+            try:
+                item_vendors, prices = self._vendor_offers(token, {row.number for row in planning_rows})
+            except BusinessCentralReadError as error:
+                # Alternatives only add choice, so planning goes on, for example before extension 1.6.
+                offers_error = str(error)
+                logger.warning("Alternative vendors are not available (extension 1.6): %s", error)
         locations, locations_error = None, None
         if self.config.location_planning:
             try:
@@ -595,6 +651,7 @@ class BusinessCentralReadClient:
             items=[ItemStockView(**item.model_dump()) for item in items], sales_lines=sales_lines,
             requested_items=sorted(item_numbers), unreleased_receipts=unreleased_receipts,
             planning_rows=planning_rows, locations=locations, locations_error=locations_error,
+            item_vendors=item_vendors, purchase_prices=prices, vendor_offers_error=offers_error,
             customer_priorities=priorities, order_comments=comments, order_details_error=details_error,
             weekly_sales=weekly, history_start=start, history_by_location=by_location, history_error=history_error,
         )

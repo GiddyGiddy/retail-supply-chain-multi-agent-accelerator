@@ -14,6 +14,7 @@ from decimal import Decimal
 from typing import Any, NamedTuple
 
 from agents.guardrails.deterministic import requires_escalated_review
+from agents.orchestrator.trade_off import tier_rank
 from src.demand_inventory.delay_impact import ItemImpact
 from src.integrations.business_central_reader import OpenPurchaseOrders, PurchaseOrderLineView, SalesLineView
 from src.netting import ZERO, Demand, allocate, dated, shortfalls
@@ -300,6 +301,8 @@ def _buy_option(
     currency = planning.currency
     for vendor in vendors:
         quantity = _tier_quantity(needed, vendor.min_order_quantity, vendor.order_multiple)
+        if vendor.max_order_quantity is not None and quantity > vendor.max_order_quantity:
+            continue
         arrives = today + timedelta(days=vendor.lead_time_days)
         total = round(quantity * vendor.unit_cost + vendor.delivery_cost, 2)
         if company_wide:
@@ -337,18 +340,18 @@ def _buy_option(
             "arrives": arrives.isoformat(), "in_time": first_short is None or arrives <= first_short,
             "units_short_after": _number(units_after), "max_days_late": days_after,
             "added_cost": round(added, 2), "over_limit": requires_escalated_review(total), "helps": helps,
+            "shipping_mode": vendor.shipping_mode,
         })
 
     helpful = [tier for tier in option["tiers"] if tier["helps"]]
     if not helpful:
         option["explanation"] = (
-            "No other vendor is cheaper than the new price and still in time." if switch
+            "No vendor can supply this quantity in one order." if not option["tiers"]
+            else "No other vendor is cheaper than the new price and still in time." if switch
             else "No vendor can deliver before the open receipts already cover the shortage."
         )
         return option
-    best = min(helpful, key=lambda t: (
-        Decimal(t["units_short_after"]), 10**6 if t["max_days_late"] is None else t["max_days_late"], t["total"],
-    ))
+    best = min(helpful, key=tier_rank)
     option.update(best, feasible=True)
     share = "" if switch or not delayed_quantity else (
         f" That is {min(round(best['quantity'] / float(delayed_quantity) * 100), 999)}% of the affected quantity."
@@ -358,12 +361,13 @@ def _buy_option(
     else:
         timing = "arrives before the first order is due" if best["in_time"] else "arrives after the first order is due"
     action = "Replace the order with" if switch else "Top up stock with" if short == 0 else "Keep the existing order and bridge with"
+    by = f" by {best['shipping_mode']}" if best["shipping_mode"] else ""
     option["explanation"] = (
-        f"{action} {best['quantity']} {position.unit} from vendor {best['vendor_id']} at {best['currency']} "
+        f"{action} {best['quantity']} {position.unit} from vendor {best['vendor_id']}{by} at {best['currency']} "
         f"{best['total']:.2f} including delivery; it {timing} ({best['arrives']}).{share}"
     )
     option["actions"] = [
-        f"Creates a purchase proposal for {best['quantity']} {position.unit} from {best['vendor_id']} "
+        f"Creates a purchase proposal for {best['quantity']} {position.unit} from {best['vendor_id']}{by} "
         "in the approval queue.",
         f"Delete or cancel draft order {trigger['po_number']} in Business Central; the app does not." if switch
         else "Existing purchase orders are not changed. Ask the supplier to reduce them if that is possible.",

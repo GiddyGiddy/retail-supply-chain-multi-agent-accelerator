@@ -33,7 +33,7 @@ def project_item(
     card = next((row for row in demand.planning_rows or [] if row.number == item.number), None)
     safety = Decimal(planned.safety_stock) if planned else card.safety_stock if card else ZERO
     weekly, _ = weekly_demand(demand, item.number, planned.weekly_demand if planned else 0, today)
-    lead = max((vendor.lead_time_days for vendor in planned.vendors), default=0) if planned else 0
+    lead = planned.lead_time_days if planned else 0
     return project(
         on_hand=item.inventory, safety_stock=safety, receipts=receipts,
         orders=[(line.due, line.order_number, line.quantity) for line in orders],

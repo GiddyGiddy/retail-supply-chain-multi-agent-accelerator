@@ -1,4 +1,5 @@
 from collections.abc import Callable
+from datetime import date, timedelta
 import json
 import math
 import os
@@ -105,6 +106,8 @@ class VendorOption(BaseModel):
     lead_time_days: float = Field(ge=0)
     min_order_quantity: int = Field(default=1, ge=1)
     order_multiple: int = Field(default=1, ge=1)
+    max_order_quantity: int | None = Field(default=None, ge=1)
+    shipping_mode: str | None = None
     on_time_rate: float = Field(default=0.9, ge=0, le=1)
 
 
@@ -116,6 +119,10 @@ class Candidate(BaseModel):
     total_cost: float
     lead_time_days: float
     reliability: float
+    shipping_mode: str | None = None
+    # Set when the date stock runs out is known.
+    arrives: str | None = None
+    days_late: int | None = None
     score: float = 0.0
 
 
@@ -162,6 +169,8 @@ def _vendor_candidates(options: list[VendorOption], sku: str, deficit: int) -> l
         if not (o.approved and sku in o.approved_skus):
             continue
         quantity = math.ceil(max(deficit, o.min_order_quantity) / o.order_multiple) * o.order_multiple
+        if o.max_order_quantity is not None and quantity > o.max_order_quantity:
+            continue
         candidates.append(
             Candidate(
                 strategy="VENDOR_PO",
@@ -171,6 +180,7 @@ def _vendor_candidates(options: list[VendorOption], sku: str, deficit: int) -> l
                 total_cost=round(o.unit_cost * quantity + o.delivery_cost, 2),
                 lead_time_days=o.lead_time_days,
                 reliability=o.on_time_rate,
+                shipping_mode=o.shipping_mode,
             )
         )
     return candidates
@@ -180,13 +190,22 @@ def _normalize(value: float, low: float, high: float) -> float:
     return 0.0 if high == low else (value - low) / (high - low)
 
 
+def _date_candidates(candidates: list[Candidate], needed_by: str, as_of: str) -> None:
+    """When each option would arrive if ordered on as_of, and how long after stock runs out that is."""
+    for c in candidates:
+        arrives = date.fromisoformat(as_of) + timedelta(days=math.ceil(c.lead_time_days))
+        c.arrives = arrives.isoformat()
+        c.days_late = max((arrives - date.fromisoformat(needed_by)).days, 0)
+
+
 def rank_candidates(
     candidates: list[Candidate], weights: dict[str, float] | None = None
 ) -> list[Candidate]:
     """Weighted multi-criteria ranking; lower score is better.
 
     Cost and lead time are min-max normalised across every candidate so a transfer
-    and a vendor are compared in one balancing equation.
+    and a vendor are compared in one balancing equation. Dated candidates that arrive
+    before stock runs out come first, then the least late; the score orders the rest.
     """
     w = weights or DEFAULT_WEIGHTS
     if not candidates:
@@ -202,7 +221,9 @@ def rank_candidates(
             4,
         )
     # Ties resolve to the cheaper option, then the faster one, then a stable id order.
-    return sorted(candidates, key=lambda c: (c.score, c.total_cost, c.lead_time_days, c.source_id))
+    return sorted(
+        candidates, key=lambda c: (c.days_late or 0, c.score, c.total_cost, c.lead_time_days, c.source_id),
+    )
 
 
 def allocate_sourcing(
@@ -250,6 +271,11 @@ def allocate_sourcing(
     if not candidates:
         raise ValueError(f"No eligible transfer or approved vendor can cover {deficit} units of {sku}")
 
+    needed_by, as_of = state.get("needed_by"), state.get("as_of")
+    dated = {"needed_by": needed_by, "as_of": as_of} if needed_by and as_of else {}
+    if dated:
+        _date_candidates(candidates, needed_by, as_of)
+
     ranked = rank_candidates(candidates, state.get("sourcing_weights"))
     best = ranked[0]
     updates: SupplyChainState = {
@@ -264,6 +290,7 @@ def allocate_sourcing(
             "weights": state.get("sourcing_weights") or DEFAULT_WEIGHTS,
             "method": "deterministic_weighted_ranking",
             "risk_adjustments": adjustments,
+            **dated,
             **({"risk_warning": risk_warning} if risk_warning else {}),
         },
     }

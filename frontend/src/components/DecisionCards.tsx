@@ -25,6 +25,7 @@ interface DecisionCard {
     transfers: { to_location: string; from_location: string; quantity: string; arrives: string | null; in_time: boolean | null }[];
     buy: {
       available: boolean; reason?: string; vendor_id?: string; quantity?: number; total?: number; currency?: string;
+      delivery_cost?: number; shipping_mode?: string | null;
       arrives?: string; in_time?: boolean; helps?: boolean; over_limit?: boolean;
     };
     brief?: StockoutBrief;
@@ -78,7 +79,9 @@ function Card({ card, busy, onDecide }: {
         <li>
           <strong>Buy: </strong>
           {!buy.available ? buy.reason : (
-            `${buy.quantity} ${unit} from vendor ${buy.vendor_id}, ${buy.currency} ${buy.total?.toFixed(2)}, ` +
+            `${buy.quantity} ${unit} from vendor ${buy.vendor_id}` +
+            (buy.shipping_mode ? ` by ${buy.shipping_mode}` : "") + `, ${buy.currency} ${buy.total?.toFixed(2)}` +
+            (buy.delivery_cost ? ` including delivery ${buy.delivery_cost.toFixed(2)}` : "") + ", " +
             `arrives ${buy.arrives}${buy.in_time ? "" : " (after the first order is due)"}` +
             (buy.helps ? "" : ". No benefit: the late shipment arrives no later") +
             (buy.over_limit ? ". Above the value limit, so the app cannot send it" : "") +
