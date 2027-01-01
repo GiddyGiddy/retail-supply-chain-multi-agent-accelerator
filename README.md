@@ -27,7 +27,7 @@ InventarMind is deployed to Azure (resource group `rg-inventarmind`, Sweden Cent
 - Container Registry, Key Vault (RBAC), Log Analytics `inventarmind-logs`
 - Event Hubs namespace with `inventory-events` and `approval-decisions` (local auth disabled)
 - PostgreSQL Flexible Server, database `supply_chain`
-- Azure OpenAI with a `gpt-6-luna` deployment (EU data zone, Entra-only)
+- Microsoft Foundry resource `oai-inventarmind-*` and project `inventarmind` with a `gpt-6-luna` deployment (EU data zone, Entra-only)
 - User-assigned managed identities for the API, web app and GitHub deploy
 
 ### Agents
@@ -126,10 +126,11 @@ The agents call a model when one is configured (see [Models](#models)); the supe
 With `AZURE_OPENAI_ENDPOINT` set, every model call goes to Azure OpenAI, signed
 in with Microsoft Entra ID (no API key). Otherwise `OPENAI_API_KEY` is used
 with OpenAI directly. All calls default to `gpt-6-luna`; on Azure the model
-settings name deployments. In Azure, `azure_openai_enabled` creates the resource
-with a `gpt-6-luna` deployment that is processed within the EU data zone. The
-calls are written for reasoning models (no `temperature`), so an override such as
-`VENDOR_CONFIRMATION_MODEL` must also name one. To use Azure from your own machine,
+settings name deployments. In Azure, `azure_openai_enabled` creates a Microsoft
+Foundry resource and project with a `gpt-6-luna` deployment that is processed
+within the EU data zone. The calls are written for reasoning models (no
+`temperature`), so an override such as `VENDOR_CONFIRMATION_MODEL` must also name
+one. To use Azure from your own machine,
 run the API outside Docker (the container has no `az login`), set the endpoint,
 and hold the `Cognitive Services OpenAI User` or `Foundry User` role on the
 resource.

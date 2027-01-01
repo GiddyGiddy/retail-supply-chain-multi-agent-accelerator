@@ -193,7 +193,7 @@ variable "negotiation_send_enabled" {
 }
 
 variable "azure_openai_enabled" {
-  description = "Create an Azure OpenAI resource with a gpt-6-luna deployment (EU data zone) and use it instead of OpenAI."
+  description = "Create a Microsoft Foundry resource and project with a gpt-6-luna deployment (EU data zone) and use it instead of OpenAI."
   type        = bool
   default     = false
 }

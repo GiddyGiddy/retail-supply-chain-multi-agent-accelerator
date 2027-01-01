@@ -152,17 +152,38 @@ resource "azurerm_role_assignment" "api_event_receiver" {
 }
 
 # ---------------------------------------------------------------- models
+# A Foundry resource. The name and the "openai" address in Terraform state date from
+# when it was a plain Azure OpenAI resource, and keeping them avoids replacing it.
 resource "azurerm_cognitive_account" "openai" {
   count                 = var.azure_openai_enabled ? 1 : 0
   name                  = "oai-${var.name_prefix}-${local.suffix}"
   location              = local.location
   resource_group_name   = data.azurerm_resource_group.main.name
-  kind                  = "OpenAI"
+  kind                  = "AIServices"
   sku_name              = "S0"
   custom_subdomain_name = "oai-${var.name_prefix}-${local.suffix}"
   # Only Microsoft Entra ID; there are no API keys to leak or rotate.
-  local_auth_enabled = false
-  tags               = var.tags
+  local_auth_enabled         = false
+  project_management_enabled = true
+  tags                       = var.tags
+
+  identity {
+    type = "SystemAssigned"
+  }
+}
+
+# Makes the deployment visible in the Foundry portal.
+resource "azurerm_cognitive_account_project" "main" {
+  count                = var.azure_openai_enabled ? 1 : 0
+  name                 = var.name_prefix
+  display_name         = "InventarMind"
+  cognitive_account_id = azurerm_cognitive_account.openai[0].id
+  location             = local.location
+  tags                 = var.tags
+
+  identity {
+    type = "SystemAssigned"
+  }
 }
 
 # The deployment name must match DEFAULT_MODEL in agents/llm.py.
@@ -398,7 +419,7 @@ resource "azurerm_container_app" "api" {
         for_each = azurerm_cognitive_account.openai
         content {
           name  = "AZURE_OPENAI_ENDPOINT"
-          value = env.value.endpoint
+          value = "https://${env.value.custom_subdomain_name}.openai.azure.com/"
         }
       }
       env {

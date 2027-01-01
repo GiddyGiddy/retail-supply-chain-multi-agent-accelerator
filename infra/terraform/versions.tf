@@ -5,9 +5,10 @@ terraform {
   backend "azurerm" {}
 
   required_providers {
+    # 4.56 is the first that changes a Cognitive account's kind without replacing it.
     azurerm = {
       source  = "hashicorp/azurerm"
-      version = "~> 4.0"
+      version = "~> 4.56"
     }
     time = {
       source  = "hashicorp/time"
